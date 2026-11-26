@@ -3,6 +3,12 @@ import editorialCatalog from './undraw-editorial.json';
 
 export type EditorialIllustrationName = keyof typeof editorialCatalog;
 
+export const EDITORIAL_ILLUSTRATIONS = Object.keys(editorialCatalog) as EditorialIllustrationName[];
+
+export function isEditorialIllustrationName(value: unknown): value is EditorialIllustrationName {
+  return typeof value === 'string' && Object.hasOwn(editorialCatalog, value);
+}
+
 export interface EditorialIllustrationProps {
   name: EditorialIllustrationName;
   /** Matches illustration accent strokes to either Mentori violet (--primary), terracotta (--accent-warm), or ink (--foreground). */
@@ -29,6 +35,7 @@ export function EditorialIllustration({
   label,
 }: EditorialIllustrationProps) {
   const entry = editorialCatalog[name];
+  if (!entry) return null;
   const style = {
     '--illo-accent': ACCENT_TOKEN[accent],
     ...(accent === 'primary' ? {} : { '--primary': ACCENT_TOKEN[accent] }),
