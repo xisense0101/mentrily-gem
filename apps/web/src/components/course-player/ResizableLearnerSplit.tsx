@@ -59,7 +59,7 @@ export function ResizableLearnerSplit({
   };
 
   return (
-    <div ref={rootRef} className="relative flex h-full min-h-[620px] w-full flex-col overflow-hidden bg-surface md:flex-row">
+    <div ref={rootRef} className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface md:flex-row">
       <div className="grid h-12 shrink-0 grid-cols-2 border-b border-border bg-surface-muted/60 p-1 md:hidden" role="tablist" aria-label="Unit panes">
         <button type="button" role="tab" aria-selected={mobilePane === 'prompt'} onClick={() => setMobilePane('prompt')} className={`rounded-lg text-[10px] font-black uppercase tracking-[.12em] ${mobilePane === 'prompt' ? 'bg-surface text-primary shadow-sm' : 'text-muted-ink'}`}>{promptLabel}</button>
         <button type="button" role="tab" aria-selected={mobilePane === 'workspace'} onClick={() => setMobilePane('workspace')} className={`rounded-lg text-[10px] font-black uppercase tracking-[.12em] ${mobilePane === 'workspace' ? 'bg-surface text-primary shadow-sm' : 'text-muted-ink'}`}>{workspaceLabel}</button>

@@ -1,18 +1,39 @@
 'use client';
 
+import { loader } from '@monaco-editor/react';
 import dynamic from 'next/dynamic';
+import { useEffect } from 'react';
+
+function MonacoEditorSkeleton() {
+  const lines = ['w-40', 'w-64', 'w-52', 'w-72', 'w-32', 'w-56'];
+
+  return (
+    <div
+      role="status"
+      aria-label="Preparing Monaco code editor"
+      className="absolute inset-0 overflow-hidden bg-white"
+    >
+      <div className="flex h-full min-h-[200px] animate-pulse pt-3" aria-hidden="true">
+        <div className="w-12 shrink-0 border-r border-[#ececf0] pr-3 text-right font-mono text-xs leading-[21px] text-[#9aa0aa]/45">
+          {lines.map((_, index) => <div key={index}>{index + 1}</div>)}
+        </div>
+        <div className="flex-1 space-y-[9px] px-4 pt-1">
+          {lines.map((width, index) => (
+            <div
+              key={width}
+              className={`h-2.5 rounded-full ${width} max-w-[78%] ${index === 1 || index === 4 ? 'bg-primary/9' : 'bg-foreground/[0.07]'}`}
+            />
+          ))}
+        </div>
+      </div>
+      <span className="sr-only">Preparing the code editor</span>
+    </div>
+  );
+}
 
 const DynamicMonacoEditor = dynamic(() => import('@monaco-editor/react'), {
   ssr: false,
-  loading: () => (
-    <div
-      role="status"
-      aria-label="Loading code editor"
-      className="flex h-full min-h-[220px] w-full items-center justify-center rounded-xl border border-border bg-surface-muted/40 p-6 text-xs font-semibold text-muted-ink"
-    >
-      Loading code editor…
-    </div>
-  ),
+  loading: MonacoEditorSkeleton,
 });
 
 const LANGUAGE_MAP: Record<string, string> = {
@@ -60,10 +81,16 @@ export function MonacoCodeEditor({
   ariaLabel = 'Code editor',
   className = '',
 }: MonacoCodeEditorProps) {
+  useEffect(() => {
+    // Start Monaco's worker/runtime download as soon as the workspace mounts.
+    // The editor-shaped fallback keeps the layout stable while it initializes.
+    void loader.init();
+  }, []);
+
   return (
     <div
       aria-label={ariaLabel}
-      className={`relative min-h-[200px] w-full overflow-hidden bg-white ${className}`}
+      className={`relative h-full min-h-[200px] w-full overflow-hidden bg-white ${className}`}
     >
       <DynamicMonacoEditor
         height={height}

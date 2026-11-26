@@ -45,7 +45,7 @@ export const SEEDED_PREVIEW_SECTIONS: CoursePreviewSection[] = [
         estimatedMinutes: 14,
         blocks: [
           { id: 'code-context', type: 'text', html: '<p>Complete the detector so it flags requests from private network ranges. Run it against the sample request.</p>' },
-          { id: 'code-task', type: 'code', language: 'python', starterCode: "request_ip = '10.24.8.19'\nprivate_ranges = ('10.', '172.16.', '192.168.')\n\nis_private = any(request_ip.startswith(prefix) for prefix in private_ranges)\nprint(is_private)", expectedStdout: 'True' },
+          { id: 'code-task', type: 'code', language: 'python', starterCode: "request_ip = input().strip()\nprivate_ranges = ('10.', '172.16.', '192.168.')\n\nis_private = any(request_ip.startswith(prefix) for prefix in private_ranges)\nprint(is_private)", expectedStdout: 'True', testCases: [{ id: 'private-address', name: 'Private address', stdin: '10.24.8.19', expectedStdout: 'True', hidden: false, weight: 1 }, { id: 'public-address', name: 'Public address', stdin: '8.8.8.8', expectedStdout: 'False', hidden: false, weight: 1 }] },
         ],
       },
       {

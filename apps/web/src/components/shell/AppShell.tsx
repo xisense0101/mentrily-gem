@@ -101,10 +101,10 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
       )}
       <aside
         id="workspace-navigation"
-        className={`fixed inset-y-0 left-0 z-40 flex h-screen w-[min(84vw,320px)] shrink-0 flex-col border-r border-border/80 bg-surface/96 px-4 py-5 shadow-2xl backdrop-blur-xl transition-[width,transform,padding] duration-200 ease-out lg:sticky lg:top-0 lg:z-auto lg:translate-x-0 lg:shadow-[8px_0_30px_oklch(0.268_0.055_308_/_0.025)] ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-screen w-[min(84vw,300px)] shrink-0 flex-col border-r border-border bg-surface px-4 py-5 shadow-xl transition-[width,transform,padding] duration-200 ease-out lg:sticky lg:top-0 lg:z-auto lg:translate-x-0 lg:bg-surface lg:shadow-none ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         } ${
-          collapsed ? 'lg:w-[76px] lg:px-2.5' : 'lg:w-[264px] lg:px-4'
+          collapsed ? 'lg:w-[76px] lg:px-2.5' : 'lg:w-[252px] lg:px-4'
         }`}
       >
         <div className="flex items-center justify-between gap-2 px-1">
@@ -246,15 +246,19 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
-              className="flex min-h-[44px] items-center gap-2 rounded-xl border border-border bg-surface px-3 text-xs font-medium text-muted-ink transition hover:border-primary/40 hover:text-foreground"
+              className="inline-flex h-10 items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 text-xs font-medium leading-none text-muted-ink transition hover:border-primary/40 hover:text-foreground"
             >
-              <MagnifyingGlassIcon weight="duotone" className="size-4 text-primary" />
-              <span className="hidden sm:inline">Quick Switch</span>
-              <kbd className="hidden rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] md:inline">Ctrl+K</kbd>
+              <span className="inline-flex items-center gap-2">
+                <MagnifyingGlassIcon weight="duotone" className="size-4 shrink-0 text-primary" />
+                <span className="hidden sm:inline">Search &amp; Switch</span>
+              </span>
+              <kbd className="hidden h-5 items-center rounded-md border border-border/80 bg-surface-muted px-1.5 font-mono text-[10px] font-bold leading-none text-muted-ink md:inline-flex">
+                Ctrl + K
+              </kbd>
             </button>
             <Link
               href={workspace.isPreview ? '/sign-in' : '/account'}
-              className="hidden min-h-[44px] items-center rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground shadow-xs transition hover:opacity-95 sm:flex"
+              className="hidden h-10 items-center rounded-xl bg-primary px-4 text-xs font-bold leading-none text-primary-foreground shadow-xs transition hover:opacity-95 sm:inline-flex"
             >
               {workspace.isPreview ? 'Sign in' : 'Your spaces'}
             </Link>

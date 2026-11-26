@@ -108,7 +108,10 @@ test('authenticated Supabase user signs in, creates a workspace, authors a cours
     await page.getByRole('button', { name: 'Create workspace' }).click();
 
     await expect(page).toHaveURL(new RegExp(`/w/${slug}$`), { timeout: 20_000 });
+    await expect(page.getByText(/Welcome back,/)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'E2E Cloud Academy' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Weekly' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Monthly' }).click();
 
     await assertCleanLayout(page, `/w/${slug}/builder`, errors);
     await page.getByLabel('Course title').fill('Zero Trust Packet Lab');
@@ -116,27 +119,54 @@ test('authenticated Supabase user signs in, creates a workspace, authors a cours
     await expect(page.getByText(/Draft created\./)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText('Zero Trust Packet Lab')).toBeVisible({ timeout: 15_000 });
 
-    // Open full Course Studio, add module + unit, set marketplace visibility, publish, and verify in Marketplace
+    // Open Course Overview, add module + lesson, jump into DnD Lesson Studio, add blocks, Preview & Publish
     await page.getByRole('link', { name: /Open Studio/ }).first().click();
     await expect(page).toHaveURL(new RegExp(`/w/${slug}/courses/`), { timeout: 15_000 });
-    await page.getByPlaceholder(/Module title/).fill('Module 1: Packet Inspection');
-    await page.getByRole('button', { name: 'Add Module' }).click();
-    await expect(page.getByRole('button', { name: /Learner View/ })).toBeVisible();
-    await page.waitForTimeout(800);
 
-    await page.getByPlaceholder(/Unit title/).fill('Lab 1.1: tcpdump Triage');
-    await page.getByRole('button', { name: /Add Lesson Unit/ }).click();
-    await page.waitForTimeout(800);
+    await page.getByRole('button', { name: /Add Module/ }).first().click();
+    await page.getByPlaceholder(/Module title/i).fill('Module 1: Packet Inspection');
+    await page.getByRole('button', { name: 'Add Module' }).last().click();
+    await expect(page.getByText('Module 1: Packet Inspection')).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole('button', { name: /Add Lesson/ }).first().click();
+    await page.getByPlaceholder(/Lesson title/i).fill('Lab 1.1: tcpdump Triage');
+    await page.getByRole('button', { name: 'Add Lesson' }).last().click();
+    await expect(page.getByText('Lab 1.1: tcpdump Triage')).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole('link', { name: /Edit Lesson/ }).first().click();
+    await expect(page).toHaveURL(new RegExp(`/w/${slug}/courses/.+/lessons/`), { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Add Content' })).toBeVisible();
+
+    await page.getByRole('button', { name: /^Text\b/ }).first().click();
+    await page.getByRole('button', { name: /^Code\b/ }).first().click();
+    await page.getByRole('button', { name: /^Quiz\b/ }).first().click();
+    await expect(page.getByText('Saved')).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole('button', { name: 'Preview' }).click();
+    await expect(page.getByText('Submit')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('text=correctIndex')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await page.waitForTimeout(600);
+    await page.getByRole('link', { name: 'Done' }).or(page.getByRole('button', { name: 'Done' })).first().click();
+    await expect(page).toHaveURL(new RegExp(`/w/${slug}/courses/[^/]+$`), { timeout: 15_000 });
 
     await page.getByLabel('Course visibility').selectOption('marketplace');
-    await page.getByRole('button', { name: 'Save Marketplace Settings' }).click();
+    await page.getByRole('button', { name: 'Save Distribution' }).click();
     await page.waitForTimeout(800);
     await page.getByRole('button', { name: 'Publish Course' }).click();
     await expect(page.getByText(/published/i).first()).toBeVisible({ timeout: 10_000 });
 
-    // Verify published course surfaces dynamically in Marketplace and Learner Player completes units
+    // Verify published course surfaces dynamically in Marketplace and Learner View renders cleanly
     await page.goto('/marketplace', { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('heading', { name: 'Zero Trust Packet Lab' })).toBeVisible({ timeout: 15_000 });
+
+    // Also verify seeded /demo/course-player renders slide-over outline, Question/Attempts tabs, and Test Cases drawer
+    await assertCleanLayout(page, '/demo/course-player', errors);
+    await page.getByRole('tab', { name: /Attempts/i }).click();
+    await expect(page.getByText(/Attempts ·/)).toBeVisible();
+    await page.getByRole('tab', { name: /Question/i }).click();
+    await expect(page.getByRole('button', { name: 'Next' })).toBeVisible();
 
     for (const segment of WORKSPACE_ROUTES) {
       await assertCleanLayout(page, `/w/${slug}/${segment}`, errors);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { deriveUnitExperienceProfile, type LessonBlock } from '@mentrily/contracts';
 import type { SubmitCourseUnitResult } from '@/lib/courses/repository-parsers';
 import { CodeWorkspace } from './CodeWorkspace';
@@ -20,6 +20,10 @@ export interface BlockCanvasRendererProps {
     payload: UnitSubmissionPayload,
   ) => Promise<SubmitCourseUnitResult | null | void> | SubmitCourseUnitResult | null | void;
   onAttemptRecorded?: (attempt: { summary: string; passed: boolean; timestamp: string }) => void;
+  leftHeader?: ReactNode;
+  leftFooter?: ReactNode;
+  activeTab?: 'question' | 'attempts';
+  attemptsPanel?: ReactNode;
 }
 
 function SecondaryLabBlock({
@@ -36,6 +40,7 @@ function SecondaryLabBlock({
           language={block.language}
           initialCode={block.starterCode}
           expectedStdout={block.expectedStdout}
+          testCases={block.testCases}
           onAttemptRecorded={onAttemptRecorded}
         />
       </div>
@@ -64,6 +69,10 @@ export function BlockCanvasRenderer({
   onComplete,
   onSubmitUnit,
   onAttemptRecorded,
+  leftHeader,
+  leftFooter,
+  activeTab = 'question',
+  attemptsPanel,
 }: BlockCanvasRendererProps) {
   const profile = deriveUnitExperienceProfile(blocks);
 
@@ -80,6 +89,10 @@ export function BlockCanvasRenderer({
                 ? block.type === 'quiz'
                 : profile === 'DESCRIPTIVE'
                   ? block.type === 'open_ended'
+                  : profile === 'CYBER_LAB'
+                    ? block.type === 'cyber_lab'
+                    : profile === 'AI_LAB'
+                      ? block.type === 'ai_lab'
                   : false,
       ),
     [blocks, profile],
@@ -89,25 +102,35 @@ export function BlockCanvasRenderer({
 
   if (profile === 'READING') {
     return (
-      <article className="mx-auto max-w-4xl space-y-6 px-5 py-8 sm:px-8">
-        <div>
-          <span className="rounded-full bg-accent-lavender px-3 py-1 text-[10px] font-black uppercase tracking-wider text-primary">
-            {profileLabel}
-          </span>
-          <h1 className="mt-3 font-display text-3xl font-black text-foreground">{title}</h1>
-          <div className="mt-4 h-1.5 w-16 rounded-full bg-primary" />
+      <div className="flex h-full min-h-0 flex-col bg-surface">
+        {leftHeader}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {activeTab === 'attempts' && attemptsPanel ? (
+            <div className="mx-auto max-w-3xl px-5 py-6">{attemptsPanel}</div>
+          ) : (
+            <article className="mx-auto max-w-3xl space-y-5 px-5 py-6 sm:px-8">
+              <div>
+                <span className="rounded-full bg-accent-lavender px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-primary">
+                  {profileLabel}
+                </span>
+                <h1 className="mt-2 font-display text-2xl font-black text-foreground sm:text-3xl">{title}</h1>
+                <div className="mt-3 h-1 w-14 rounded-full bg-primary" />
+              </div>
+              {blocks.map((block) => (
+                <SupportingBlock key={block.id} block={block} />
+              ))}
+              <button
+                type="button"
+                onClick={onComplete}
+                className="min-h-10 rounded-xl bg-primary px-5 text-xs font-bold text-primary-foreground shadow-xs transition hover:-translate-y-0.5 hover:opacity-95 active:scale-95"
+              >
+                Mark complete
+              </button>
+            </article>
+          )}
         </div>
-        {blocks.map((block) => (
-          <SupportingBlock key={block.id} block={block} />
-        ))}
-        <button
-          type="button"
-          onClick={onComplete}
-          className="min-h-11 rounded-xl bg-primary px-6 text-sm font-bold text-primary-foreground shadow-xs hover:opacity-95"
-        >
-          Mark complete
-        </button>
-      </article>
+        {leftFooter}
+      </div>
     );
   }
 
@@ -121,44 +144,54 @@ export function BlockCanvasRenderer({
     !isQuizOrDescriptive && remainingBlocks.some((b) => b.type === 'quiz' || b.type === 'open_ended');
 
   const promptPane = (
-    <section className="h-full overflow-y-auto bg-surface px-5 py-7 sm:px-7 lg:px-8">
-      <span className="rounded-full bg-accent-lavender px-3 py-1 text-[10px] font-black uppercase tracking-wider text-primary">
-        {profileLabel}
-      </span>
-      <h1 className="mt-3 font-display text-2xl font-black leading-tight text-foreground sm:text-3xl">
-        {title}
-      </h1>
-      <div className="mt-4 h-1 w-14 rounded-full bg-primary" />
-      <div className="mt-6 space-y-5">
-        {promptSupportingBlocks.map((block) => {
-          if (block.type === 'quiz' || block.type === 'open_ended') {
-            return null;
-          }
-          if (block.type === 'code' || block.type === 'web' || block.type === 'notebook') {
-            return <SecondaryLabBlock key={block.id} block={block} onAttemptRecorded={onAttemptRecorded} />;
-          }
-          return <SupportingBlock key={block.id} block={block} />;
-        })}
+    <section className="flex h-full min-h-0 flex-col bg-surface">
+      {leftHeader}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5">
+        {activeTab === 'attempts' && attemptsPanel ? (
+          attemptsPanel
+        ) : (
+          <>
+            <span className="rounded-full bg-accent-lavender px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-primary">
+              {profileLabel}
+            </span>
+            <h1 className="mt-2 font-display text-xl font-black leading-snug text-foreground sm:text-2xl">
+              {title}
+            </h1>
+            <div className="mt-3 h-1 w-12 rounded-full bg-primary" />
+            <div className="mt-4 space-y-4">
+              {promptSupportingBlocks.map((block) => {
+                if (block.type === 'quiz' || block.type === 'open_ended') {
+                  return null;
+                }
+                if (block.type === 'code' || block.type === 'web' || block.type === 'notebook') {
+                  return <SecondaryLabBlock key={block.id} block={block} onAttemptRecorded={onAttemptRecorded} />;
+                }
+                return <SupportingBlock key={block.id} block={block} />;
+              })}
 
-        {hasSecondaryQuizzesInCodeMode && (
-          <div className="border-t border-border pt-5">
-            <QuizAndResponseSection
-              blocks={remainingBlocks}
-              onSubmitUnit={onSubmitUnit}
-              onComplete={onComplete}
-              onAttemptRecorded={onAttemptRecorded}
-              compact
-            />
-          </div>
+              {hasSecondaryQuizzesInCodeMode && (
+                <div className="border-t border-border pt-4">
+                  <QuizAndResponseSection
+                    blocks={remainingBlocks}
+                    onSubmitUnit={onSubmitUnit}
+                    onComplete={onComplete}
+                    onAttemptRecorded={onAttemptRecorded}
+                    compact
+                  />
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
+      {leftFooter}
     </section>
   );
 
   const workspacePane = (
     <section
       className={`min-w-0 flex-1 overflow-y-auto bg-[#fbfaf8] ${
-        isQuizOrDescriptive ? 'p-4 sm:p-6' : ''
+        isQuizOrDescriptive ? 'p-3 sm:p-5' : ''
       }`}
     >
       {isQuizOrDescriptive && (
@@ -174,6 +207,7 @@ export function BlockCanvasRenderer({
           language={primary.language}
           initialCode={primary.starterCode}
           expectedStdout={primary.expectedStdout}
+          testCases={primary.testCases}
           onSubmitPassed={onComplete}
           onAttemptRecorded={onAttemptRecorded}
         />
@@ -186,6 +220,11 @@ export function BlockCanvasRenderer({
         />
       )}
       {profile === 'WEB' && primary?.type === 'web' && <WebWorkspace block={primary} />}
+      {(profile === 'CYBER_LAB' || profile === 'AI_LAB') && primary && (
+        <div className="p-4 sm:p-6">
+          <SupportingBlock block={primary} />
+        </div>
+      )}
     </section>
   );
 
