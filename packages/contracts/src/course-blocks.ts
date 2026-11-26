@@ -195,6 +195,15 @@ export const CodeBlockSchema = z.object({
   expectedStdout: z.string().max(10_000).default(''),
 });
 
+export const WebBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('web'),
+  html: z.string().max(40_000).default('<main>Hello world</main>'),
+  css: z.string().max(40_000).default(''),
+  javascript: z.string().max(40_000).default(''),
+  showFiles: z.object({ html: z.boolean(), css: z.boolean(), javascript: z.boolean() }).default({ html: true, css: true, javascript: true }),
+});
+
 export const EmbedBlockSchema = z.object({
   id: BlockIdSchema,
   type: z.literal('embed'),
@@ -207,7 +216,9 @@ export const QuizBlockSchema = z.object({
   type: z.literal('quiz'),
   question: z.string().max(1000).default(''),
   choices: z.array(z.string().max(400)).min(2).max(10).default(['Option A', 'Option B']),
+  selectionMode: z.enum(['single', 'multiple']).default('single'),
   correctIndex: z.number().int().min(0).max(9).optional(),
+  correctIndexes: z.array(z.number().int().min(0).max(9)).max(10).optional(),
 });
 
 export const OpenEndedBlockSchema = z.object({
@@ -270,6 +281,7 @@ export const LessonBlockTypeSchema = z.enum([
   'banner',
   'resource',
   'code',
+  'web',
   'embed',
   'quiz',
   'open_ended',
@@ -291,6 +303,7 @@ export const LessonBlockSchema = z.discriminatedUnion('type', [
   BannerBlockSchema,
   ResourceBlockSchema,
   CodeBlockSchema,
+  WebBlockSchema,
   EmbedBlockSchema,
   QuizBlockSchema,
   OpenEndedBlockSchema,
@@ -335,6 +348,7 @@ export const PALETTE_BLOCK_CATALOG: Record<PaletteBlockCategory, readonly Palett
     { type: 'banner', category: 'content', label: 'Banner', description: 'Highlighted callout card' },
     { type: 'resource', category: 'content', label: 'Resource', description: 'Downloadable reference link' },
     { type: 'code', category: 'content', label: 'Code', description: 'Runnable code exercise' },
+    { type: 'web', category: 'content', label: 'Web Project', description: 'HTML, CSS and JavaScript workspace' },
     { type: 'embed', category: 'content', label: 'Embed', description: 'External HTTPS iframe embed' },
   ],
   interactive: [
@@ -379,10 +393,12 @@ export function createDefaultBlock(type: LessonBlockType, id = generateBlockId()
       return { id, type: 'resource', label: '', url: '' };
     case 'code':
       return { id, type: 'code', language: 'python', starterCode: '', expectedStdout: '' };
+    case 'web':
+      return { id, type: 'web', html: '<main>Hello world</main>', css: '', javascript: '', showFiles: { html: true, css: true, javascript: true } };
     case 'embed':
       return { id, type: 'embed', title: '', embedUrl: '' };
     case 'quiz':
-      return { id, type: 'quiz', question: '', choices: ['Option A', 'Option B'], correctIndex: 0 };
+      return { id, type: 'quiz', question: '', choices: ['Option A', 'Option B'], selectionMode: 'single', correctIndex: 0 };
     case 'open_ended':
       return { id, type: 'open_ended', prompt: '', rubric: '' };
     case 'cyber_lab':
@@ -538,11 +554,11 @@ export function normalizeUnitContentToBlocks(kind: UnitKind | string, rawContent
   return normalized;
 }
 
-/** Returns a cloned block array with `correctIndex` stripped from quiz blocks for learner views. */
+/** Returns a cloned block array with all answer keys stripped from quiz blocks for learner views. */
 export function sanitizeBlocksForLearner(blocks: readonly LessonBlock[]): LessonBlock[] {
   return blocks.map((block) => {
     if (block.type === 'quiz') {
-      const { correctIndex: _omitted, choices, ...rest } = block;
+      const { correctIndex: _omitted, correctIndexes: _omittedMany, choices, ...rest } = block;
       return { ...rest, choices: [...choices] };
     }
     return { ...block };
@@ -569,6 +585,7 @@ const BLOCK_PRIORITY_DERIVATIONS: ReadonlyArray<{
   { blockType: 'cyber_lab', kind: 'CYBER_LAB', executionProvider: 'e2b' },
   { blockType: 'ai_lab', kind: 'AI_LAB', executionProvider: 'modal' },
   { blockType: 'notebook', kind: 'NOTEBOOK', executionProvider: 'jupyterlite' },
+  { blockType: 'web', kind: 'CODE', executionProvider: 'webcontainer' },
   { blockType: 'code', kind: 'CODE', executionProvider: 'onlinecompiler' },
   { blockType: 'whiteboard', kind: 'WHITEBOARD', executionProvider: 'none' },
   { blockType: 'quiz', kind: 'QUIZ', executionProvider: 'none' },
@@ -598,4 +615,18 @@ export function deriveUnitKindFromBlocks(
   }
 
   return { kind: 'TEXT', executionProvider: 'none' };
+}
+
+export const UnitExperienceProfileSchema = z.enum(['READING', 'MCQ', 'MULTI_SELECT', 'CODING', 'WEB', 'DESCRIPTIVE', 'NOTEBOOK']);
+export type UnitExperienceProfile = z.infer<typeof UnitExperienceProfileSchema>;
+
+/** Selects the learner workspace while keeping the ordered block document as the source of truth. */
+export function deriveUnitExperienceProfile(blocks: readonly LessonBlock[]): UnitExperienceProfile {
+  if (blocks.some((block) => block.type === 'web')) return 'WEB';
+  if (blocks.some((block) => block.type === 'notebook')) return 'NOTEBOOK';
+  if (blocks.some((block) => block.type === 'code')) return 'CODING';
+  const quiz = blocks.find((block): block is Extract<LessonBlock, { type: 'quiz' }> => block.type === 'quiz');
+  if (quiz) return quiz.selectionMode === 'multiple' ? 'MULTI_SELECT' : 'MCQ';
+  if (blocks.some((block) => block.type === 'open_ended')) return 'DESCRIPTIVE';
+  return 'READING';
 }

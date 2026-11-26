@@ -9,6 +9,7 @@ import {
   UnitDraftPayloadSchema,
   createDefaultBlock,
   deriveUnitKindFromBlocks,
+  deriveUnitExperienceProfile,
   normalizeUnitContentToBlocks,
   safeExternalHttpsUrl,
   sanitizeBlocksForLearner,
@@ -84,7 +85,7 @@ describe('@mentrily/contracts domain contracts', () => {
     expect(suite.suitePreset).toBe('pytest');
   });
 
-  it('validates all 17 LessonBlock types, catalog grouping, and strict external HTTPS URLs', () => {
+  it('validates all composable LessonBlock types, catalog grouping, and strict external HTTPS URLs', () => {
     const allTypes = [
       'text',
       'image',
@@ -94,6 +95,7 @@ describe('@mentrily/contracts domain contracts', () => {
       'banner',
       'resource',
       'code',
+      'web',
       'embed',
       'quiz',
       'open_ended',
@@ -120,6 +122,7 @@ describe('@mentrily/contracts domain contracts', () => {
       'banner',
       'resource',
       'code',
+      'web',
       'embed',
     ]);
     expect(PALETTE_BLOCK_CATALOG.interactive.map((item) => item.type)).toEqual([
@@ -261,6 +264,21 @@ describe('@mentrily/contracts domain contracts', () => {
       kind: 'CYBER_LAB',
       executionProvider: 'e2b',
     });
+  });
+
+  it('derives Mentrily Test-compatible learner experience profiles from composable blocks', () => {
+    expect(deriveUnitExperienceProfile([createDefaultBlock('text'), createDefaultBlock('video')])).toBe('READING');
+    expect(deriveUnitExperienceProfile([createDefaultBlock('quiz')])).toBe('MCQ');
+    expect(deriveUnitExperienceProfile([{ ...createDefaultBlock('quiz'), selectionMode: 'multiple', correctIndexes: [0, 1] } as never])).toBe('MULTI_SELECT');
+    expect(deriveUnitExperienceProfile([createDefaultBlock('code')])).toBe('CODING');
+    expect(deriveUnitExperienceProfile([createDefaultBlock('web')])).toBe('WEB');
+    expect(deriveUnitExperienceProfile([createDefaultBlock('open_ended')])).toBe('DESCRIPTIVE');
+    expect(deriveUnitExperienceProfile([createDefaultBlock('notebook')])).toBe('NOTEBOOK');
+
+    const authorQuiz = LessonBlockSchema.parse({ id: 'multi', type: 'quiz', question: 'Pick two', choices: ['A', 'B', 'C'], selectionMode: 'multiple', correctIndexes: [0, 2] });
+    const learnerQuiz = sanitizeBlocksForLearner([authorQuiz])[0]!;
+    expect('correctIndex' in learnerQuiz).toBe(false);
+    expect('correctIndexes' in learnerQuiz).toBe(false);
   });
 
   it('enforces the 256 KB serialized JSON ceiling on UnitDraftPayloadSchema and clamps oversized legacy fields safely', () => {

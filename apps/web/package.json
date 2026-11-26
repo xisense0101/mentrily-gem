@@ -16,6 +16,7 @@
     "@excalidraw/excalidraw": "^0.18.1",
     "@iconify/react": "^6.0.4",
     "@mentrily/contracts": "workspace:*",
+    "@monaco-editor/react": "^4.7.0",
     "@phosphor-icons/react": "^2.1.10",
     "@skilliq/proctoring-sdk": "^2.0.3",
     "@supabase/ssr": "^0.12.7",

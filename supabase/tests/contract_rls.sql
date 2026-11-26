@@ -488,6 +488,41 @@ begin
   end if;
 end $$;
 
+-- Multi-select answers stay server-side and are graded as an order-independent set.
+select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000002', true);
+select public.update_course_unit_draft(
+  current_setting('test.unit_2')::uuid,
+  'Multi-select checkpoint',
+  '{"blocks":[{"id":"q-many","type":"quiz","question":"Choose two","choices":["A","B","C"],"selectionMode":"multiple","correctIndexes":[0,2]}]}'::jsonb,
+  5
+);
+select public.publish_course_unit(current_setting('test.unit_2')::uuid);
+
+select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
+do $$
+declare
+  v_content jsonb;
+  v_res record;
+begin
+  select content into v_content
+  from public.get_course_units_for_viewer(current_setting('test.course_id')::uuid)
+  where id = current_setting('test.unit_2')::uuid;
+
+  if (v_content->'blocks'->0) ? 'correctIndexes' then
+    raise exception 'learner viewer RPC leaked multi-select answer keys';
+  end if;
+
+  begin
+    perform * from public.submit_course_unit(current_setting('test.unit_2')::uuid, '{"q-many":[0,1]}'::jsonb, '{}'::jsonb);
+    raise exception 'submit_course_unit accepted an incorrect multi-select set';
+  exception when sqlstate '22023' then null; end;
+
+  select * into v_res from public.submit_course_unit(current_setting('test.unit_2')::uuid, '{"q-many":[2,0]}'::jsonb, '{}'::jsonb);
+  if v_res.passed is not true or v_res.score <> 100 then
+    raise exception 'submit_course_unit rejected a correct order-independent multi-select set';
+  end if;
+end $$;
+
 -- 5. Course overview & thumbnail path validation
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000002', true);
 select public.update_course_overview(

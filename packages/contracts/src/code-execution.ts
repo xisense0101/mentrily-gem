@@ -79,14 +79,14 @@ export interface CodeExecutionResult {
 export const COMPILER_LANGUAGE_CATALOG = {
   python: { onlinecompiler: 'python-3.14', judge0Id: 100, label: 'Python 3.14' },
   javascript: { onlinecompiler: 'nodejs-24', judge0Id: 102, label: 'Node.js 24' },
-  typescript: { onlinecompiler: 'deno-typescript', judge0Id: 101, label: 'TypeScript' },
-  go: { onlinecompiler: 'golang-1.26', judge0Id: 95, label: 'Go 1.26' },
+  typescript: { onlinecompiler: 'typescript-deno', judge0Id: 101, label: 'TypeScript (Deno)' },
+  go: { onlinecompiler: 'go-1.26', judge0Id: 95, label: 'Go 1.26' },
   rust: { onlinecompiler: 'rust-1.93', judge0Id: 73, label: 'Rust 1.93' },
-  java: { onlinecompiler: 'openjdk-21', judge0Id: 91, label: 'Java 21' },
-  cpp: { onlinecompiler: 'gcc-14', judge0Id: 105, label: 'C++ (GCC 14)' },
+  java: { onlinecompiler: 'openjdk-25', judge0Id: 91, label: 'Java 25' },
+  cpp: { onlinecompiler: 'g++-15', judge0Id: 105, label: 'C++ (G++ 15)' },
   sql_sqlite: { onlinecompiler: 'sqlite-3', judge0Id: 82, label: 'SQLite 3' },
-  sql_postgres: { onlinecompiler: 'postgres-16', judge0Id: 82, label: 'PostgreSQL 16' },
-  bash: { onlinecompiler: 'bash-5', judge0Id: 46, label: 'Bash 5' },
+  sql_postgres: { onlinecompiler: 'sqlite-3', judge0Id: 82, label: 'SQL / PostgreSQL' },
+  bash: { onlinecompiler: 'bash-5.2', judge0Id: 46, label: 'Bash 5.2' },
 } as const;
 
 export function resolveCatalogLanguage(language: string) {

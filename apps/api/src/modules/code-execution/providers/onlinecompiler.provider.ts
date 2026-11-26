@@ -17,20 +17,47 @@ interface OnlineCompilerSyncResponse {
   stderr?: string;
   exit_code?: number;
   time?: number | string;
-  memory?: number;
+  memory?: number | string;
+  truncated?: boolean;
 }
 
 interface OnlineCompilerTestResponse {
+  verdict?: string;
+  score?: number;
   passed?: number;
   total?: number;
+  summary?: string;
+  compile_error?: string | null;
   tests?: Array<{
-    name?: string;
-    passed?: boolean;
+    verdict?: string;
     hidden?: boolean;
-    actual_stdout?: string;
-    stderr?: string;
+    output?: string;
+    error?: string;
+    exit_code?: number;
+    time?: string;
+    memory?: string;
   }>;
-  run?: { time_ms?: number; memory_kb?: number };
+}
+
+function safeMetricNumber(value: unknown, multiplier = 1): number | null {
+  if (value == null || value === '') return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.round(parsed * multiplier);
+}
+
+function verdictFromExitCode(exitCode: number): CodeExecutionResult['verdict'] {
+  if (exitCode === 0) return 'ACCEPTED';
+  if (exitCode === 124) return 'TIME_LIMIT_EXCEEDED';
+  return 'RUNTIME_ERROR';
+}
+
+function verdictFromOnlineCompiler(value: string | undefined): CodeExecutionResult['verdict'] {
+  if (value === 'accepted') return 'ACCEPTED';
+  if (value === 'wrong_answer') return 'WRONG_ANSWER';
+  if (value === 'compile_error') return 'COMPILATION_ERROR';
+  if (value === 'time_limit_exceeded') return 'TIME_LIMIT_EXCEEDED';
+  return 'RUNTIME_ERROR';
 }
 
 function isAllowedProviderUrl(rawUrl: string): boolean {
@@ -97,12 +124,12 @@ export class OnlineCompilerCodeExecutionProvider implements CodeExecutionStrateg
       const stderr = data.stderr ?? data.error ?? '';
       return {
         provider: this.providerName,
-        verdict: exitCode === 0 ? 'ACCEPTED' : 'RUNTIME_ERROR',
+        verdict: verdictFromExitCode(exitCode),
         stdout: data.stdout ?? data.output ?? '',
         stderr,
         exitCode,
-        executionTimeMs: data.time ? Number(data.time) : null,
-        memoryKb: data.memory ?? null,
+        executionTimeMs: safeMetricNumber(data.time, 1000),
+        memoryKb: safeMetricNumber(data.memory, 1),
       };
     } catch (error) {
       const isTimeout = error instanceof Error && error.name === 'TimeoutError';
@@ -142,6 +169,7 @@ export class OnlineCompilerCodeExecutionProvider implements CodeExecutionStrateg
             name: tc.name,
             input: tc.stdin,
             expected_output: tc.expectedStdout,
+            checker: 'trim',
             hidden: tc.hidden,
             weight: tc.weight,
           })),
@@ -158,24 +186,29 @@ export class OnlineCompilerCodeExecutionProvider implements CodeExecutionStrateg
       const total = Number(data.total ?? request.testCases.length);
       const passed = Number(data.passed ?? 0);
       const allPassed = total > 0 && passed === total;
+      const visibleTests = data.tests?.filter((test) => !test.hidden) ?? [];
+      const times = visibleTests.map((test) => safeMetricNumber(test.time, 1000)).filter((v): v is number => v !== null);
+      const memories = visibleTests.map((test) => safeMetricNumber(test.memory, 1)).filter((v): v is number => v !== null);
+      const executionTimeMs = times.length > 0 ? Math.max(...times) : null;
+      const memoryKb = memories.length > 0 ? Math.max(...memories) : null;
       return {
         provider: this.providerName,
-        verdict: allPassed ? 'ACCEPTED' : 'WRONG_ANSWER',
-        stdout: `${passed}/${total} tests passed`,
-        stderr: '',
+        verdict: allPassed ? 'ACCEPTED' : verdictFromOnlineCompiler(data.verdict),
+        stdout: data.summary ?? `${passed}/${total} tests passed`,
+        stderr: data.compile_error ?? '',
         exitCode: allPassed ? 0 : 1,
-        executionTimeMs: data.run?.time_ms ?? null,
-        memoryKb: data.run?.memory_kb ?? null,
+        executionTimeMs,
+        memoryKb,
         passedCount: passed,
         totalCount: total,
         tests: (data.tests ?? []).map((t, idx) => {
           const isHidden = Boolean(t.hidden ?? request.testCases[idx]?.hidden);
           return {
-            name: t.name ?? `Test ${idx + 1}`,
-            passed: Boolean(t.passed),
+            name: request.testCases[idx]?.name ?? `Test ${idx + 1}`,
+            passed: t.verdict === 'accepted',
             hidden: isHidden,
-            actualStdout: isHidden ? undefined : t.actual_stdout,
-            stderr: isHidden ? undefined : t.stderr,
+            actualStdout: isHidden ? undefined : t.output,
+            stderr: isHidden ? undefined : t.error,
           };
         }),
       };

@@ -56,13 +56,15 @@ describe('@mentrily/api domain services', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
         JSON.stringify({
+          verdict: 'accepted',
+          score: 100,
           passed: 2,
           total: 2,
           tests: [
-            { name: 'adds positive', passed: true, actual_stdout: '5' },
-            { name: 'adds negative', passed: true, hidden: true },
+            { verdict: 'accepted', hidden: false, output: '5', error: '', time: '0.019', memory: '4096' },
+            { verdict: 'accepted', hidden: true },
           ],
-          run: { time_ms: 19, memory_kb: 4096 },
+          summary: '1 of 1 sample test passed. 1 of 1 hidden test passed.',
         }),
         { status: 200 },
       ),
