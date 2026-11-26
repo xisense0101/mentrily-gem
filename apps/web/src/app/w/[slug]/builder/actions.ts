@@ -9,10 +9,11 @@ import {
   addCourseModuleForRequest,
   addCourseUnitForRequest,
   createCourseDraftForRequest,
+  updateCourseUnitDraftForRequest,
 } from '@/lib/courses/server';
 import { canAccessWorkspaceArea, findAccessibleWorkspace } from '@/lib/workspace-directory';
 import { getWorkspaceDirectory } from '@/lib/workspace-directory.server';
-import { parseDraftForm } from './draft-input';
+import { buildAiUnitBlocks, parseDraftForm } from './draft-input';
 
 export type DraftActionState = {
   error?: string;
@@ -108,20 +109,22 @@ export async function saveAiBlueprintAction(
         mod.summary.trim().slice(0, 2000),
       );
       for (const unit of mod.units.slice(0, 12)) {
-        await addCourseUnitForRequest(workspace.organizationId, {
+        const unitTitle = unit.title.trim().slice(0, 160) || 'Interactive Lesson';
+        const estimatedMinutes = Math.max(1, Math.min(600, Math.round(unit.estimatedMinutes || 10)));
+        const blocks = buildAiUnitBlocks(mod, unit);
+        const unitId = await addCourseUnitForRequest(workspace.organizationId, {
           moduleId,
-          title: unit.title.trim().slice(0, 160) || 'Interactive Lesson',
+          title: unitTitle,
           kind: unit.kind,
           executionProvider: unit.recommendedRuntime,
-          estimatedMinutes: Math.max(1, Math.min(600, Math.round(unit.estimatedMinutes || 10))),
-          content: {
-            objective: unit.objective,
-            ...(mod.lessonHtml ? { html: mod.lessonHtml } : {}),
-            ...(mod.quizQuestion ? { quizQuestion: mod.quizQuestion } : {}),
-            ...(mod.quizChoices ? { quizChoices: mod.quizChoices } : {}),
-            ...(typeof mod.correctChoiceIndex === 'number' ? { correctChoiceIndex: mod.correctChoiceIndex } : {}),
-            ...(mod.starterCode ? { starterCode: mod.starterCode } : {}),
-          },
+          estimatedMinutes,
+          content: { blocks },
+        });
+        await updateCourseUnitDraftForRequest(workspace.organizationId, {
+          unitId,
+          title: unitTitle,
+          estimatedMinutes,
+          draft: { blocks },
         });
       }
     }
