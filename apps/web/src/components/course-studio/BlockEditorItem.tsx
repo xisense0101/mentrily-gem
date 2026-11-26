@@ -31,6 +31,8 @@ export interface BlockEditorItemProps {
   totalCount: number;
   workspaceSlug: string;
   courseId: string;
+  courseTitle?: string;
+  lessonTitle?: string;
   demoMode: boolean;
   onChange: (nextBlock: LessonBlock) => void;
   onMoveUp: () => void;
@@ -45,6 +47,8 @@ export function BlockEditorItem({
   totalCount,
   workspaceSlug,
   courseId,
+  courseTitle,
+  lessonTitle,
   demoMode,
   onChange,
   onMoveUp,
@@ -130,7 +134,12 @@ export function BlockEditorItem({
       </div>
 
       {block.type === 'text' && (
-        <BlockTextEditor html={block.html} onChange={(nextHtml) => update({ html: nextHtml })} />
+        <BlockTextEditor
+          html={block.html}
+          onChange={(nextHtml) => update({ html: nextHtml })}
+          lessonTitle={lessonTitle}
+          courseTitle={courseTitle}
+        />
       )}
 
       {(block.type === 'image' ||

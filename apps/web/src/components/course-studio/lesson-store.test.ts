@@ -1,6 +1,6 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import type { LessonBlock } from '@mentrily/contracts';
-import { useLessonStudioStore } from './lesson-store';
+import { createLessonSaveFlusher, useLessonStudioStore } from './lesson-store';
 
 const INITIAL_BLOCKS: LessonBlock[] = [
   { id: 'block-1', type: 'text', html: '<p>Intro</p>' },
@@ -9,6 +9,8 @@ const INITIAL_BLOCKS: LessonBlock[] = [
 
 describe('useLessonStudioStore', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T10:00:00Z'));
     useLessonStudioStore.getState().initLesson({
       unitId: 'unit-1',
       title: 'Lesson One',
@@ -16,6 +18,10 @@ describe('useLessonStudioStore', () => {
       blocks: INITIAL_BLOCKS,
       status: 'draft',
     });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('initializes lesson state cleanly with clamped minutes and saved status', () => {
@@ -94,8 +100,52 @@ describe('useLessonStudioStore', () => {
     expect(useLessonStudioStore.getState().blocks).toHaveLength(3);
   });
 
+  it('coalesces rapid edits on the same target within 600ms without exhausting undo stack', () => {
+    // Structural edit first -> snapshot 1
+    useLessonStudioStore.getState().insertBlockAt('banner', 2);
+    expect(useLessonStudioStore.getState().history).toHaveLength(1);
+
+    // 10 rapid keystrokes on block-1 within 600ms -> only 1 new snapshot
+    for (let i = 0; i < 10; i += 1) {
+      vi.advanceTimersByTime(50);
+      useLessonStudioStore.getState().updateBlock({
+        id: 'block-1',
+        type: 'text',
+        html: `<p>Draft ${i}</p>`,
+      });
+    }
+    expect(useLessonStudioStore.getState().history).toHaveLength(2);
+
+    // Switching target (setTitle) pushes a new snapshot immediately
+    useLessonStudioStore.getState().setTitle('New Title A');
+    expect(useLessonStudioStore.getState().history).toHaveLength(3);
+
+    // Rapid title typing coalesces
+    vi.advanceTimersByTime(100);
+    useLessonStudioStore.getState().setTitle('New Title AB');
+    expect(useLessonStudioStore.getState().history).toHaveLength(3);
+
+    // Waiting >600ms starts a new undo checkpoint
+    vi.advanceTimersByTime(700);
+    useLessonStudioStore.getState().setTitle('New Title ABC');
+    expect(useLessonStudioStore.getState().history).toHaveLength(4);
+
+    // Undo restores prior pre-burst title
+    useLessonStudioStore.getState().undo();
+    expect(useLessonStudioStore.getState().title).toBe('New Title AB');
+
+    // Undo restores before title edit (back to Lesson One + block-1 Draft 9)
+    useLessonStudioStore.getState().undo();
+    expect(useLessonStudioStore.getState().title).toBe('Lesson One');
+
+    // Undo restores before entire block-1 typing burst (back to Intro)
+    useLessonStudioStore.getState().undo();
+    expect((useLessonStudioStore.getState().blocks[0] as Extract<LessonBlock, { type: 'text' }>).html).toBe('<p>Intro</p>');
+  });
+
   it('caps undo snapshot stack at 30 entries and restores title, minutes, and blocks', () => {
     for (let i = 0; i < 35; i += 1) {
+      vi.advanceTimersByTime(700);
       useLessonStudioStore.getState().setTitle(`Title ${i}`);
     }
     expect(useLessonStudioStore.getState().history).toHaveLength(30);
@@ -112,29 +162,70 @@ describe('useLessonStudioStore', () => {
     const gen1 = useLessonStudioStore.getState().beginSave();
     expect(useLessonStudioStore.getState().saveStatus).toBe('saving');
 
-    // Newer mutation happens mid-flight!
     useLessonStudioStore.getState().setTitle('Edited Title Again');
     expect(useLessonStudioStore.getState().saveStatus).toBe('dirty');
 
-    // Stale save completes -> must NOT overwrite dirty state
     useLessonStudioStore.getState().markSaved(gen1);
     expect(useLessonStudioStore.getState().saveStatus).toBe('dirty');
     expect(useLessonStudioStore.getState().lastSavedAt).toBeNull();
 
-    // Stale save error -> must NOT overwrite dirty state
     useLessonStudioStore.getState().markSaveError(gen1);
     expect(useLessonStudioStore.getState().saveStatus).toBe('dirty');
 
-    // Fresh save succeeds
     const gen2 = useLessonStudioStore.getState().beginSave();
     useLessonStudioStore.getState().markSaved(gen2);
     expect(useLessonStudioStore.getState().saveStatus).toBe('saved');
     expect(useLessonStudioStore.getState().lastSavedAt).not.toBeNull();
 
-    // Fresh save fails
     useLessonStudioStore.getState().insertBlockAt('code', 0);
     const gen3 = useLessonStudioStore.getState().beginSave();
     useLessonStudioStore.getState().markSaveError(gen3);
     expect(useLessonStudioStore.getState().saveStatus).toBe('error');
+  });
+
+  it('flushSave awaits an in-flight save and re-saves newer mid-flight edits before resolving', async () => {
+    const savedTitles: string[] = [];
+    let resolveFirstSave!: (ok: boolean) => void;
+    let callCount = 0;
+
+    const flushSave = createLessonSaveFlusher((snapshot) => {
+      callCount += 1;
+      savedTitles.push(snapshot.title);
+      if (callCount === 1) {
+        return new Promise<boolean>((resolve) => {
+          resolveFirstSave = resolve;
+        });
+      }
+      return Promise.resolve(true);
+    });
+
+    useLessonStudioStore.getState().setTitle('First Edit');
+    const autosavePromise = flushSave(false);
+    expect(callCount).toBe(1);
+    expect(useLessonStudioStore.getState().saveStatus).toBe('saving');
+
+    // User makes a newer edit while autosave #1 is still in flight, then clicks Done/Publish
+    vi.advanceTimersByTime(700);
+    useLessonStudioStore.getState().setTitle('Final Edit');
+    expect(useLessonStudioStore.getState().saveStatus).toBe('dirty');
+
+    let doneResolved = false;
+    const doneFlushPromise = flushSave(false).then((ok) => {
+      doneResolved = true;
+      return ok;
+    });
+
+    // Must not resolve while first save is still pending
+    await Promise.resolve();
+    expect(doneResolved).toBe(false);
+
+    // Complete first save -> flusher should automatically save 'Final Edit'
+    resolveFirstSave(true);
+    const [firstOk, secondOk] = await Promise.all([autosavePromise, doneFlushPromise]);
+
+    expect(firstOk).toBe(true);
+    expect(secondOk).toBe(true);
+    expect(savedTitles).toEqual(['First Edit', 'Final Edit']);
+    expect(useLessonStudioStore.getState().saveStatus).toBe('saved');
   });
 });

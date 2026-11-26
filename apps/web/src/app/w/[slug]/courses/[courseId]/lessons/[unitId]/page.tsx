@@ -16,12 +16,21 @@ function blocksForUnit(unit: {
   kind: string;
   content: Record<string, unknown>;
   draftContent: Record<string, unknown> | null;
+  blocks?: LessonBlock[];
+  draftBlocks?: LessonBlock[];
 }): LessonBlock[] {
-  const staged = UnitDraftPayloadSchema.safeParse(unit.draftContent);
-  if (staged.success) return staged.data.blocks;
+  if (unit.draftBlocks !== undefined) return unit.draftBlocks;
+  if (unit.draftContent !== null) {
+    const staged = UnitDraftPayloadSchema.safeParse(unit.draftContent);
+    return staged.success
+      ? staged.data.blocks
+      : normalizeUnitContentToBlocks(unit.kind as never, unit.draftContent);
+  }
+  if (unit.blocks !== undefined) return unit.blocks;
   const live = UnitDraftPayloadSchema.safeParse(unit.content);
-  if (live.success) return live.data.blocks;
-  return normalizeUnitContentToBlocks(unit.kind as never, unit.draftContent ?? unit.content);
+  return live.success
+    ? live.data.blocks
+    : normalizeUnitContentToBlocks(unit.kind as never, unit.content);
 }
 
 export default async function LessonStudioPage({

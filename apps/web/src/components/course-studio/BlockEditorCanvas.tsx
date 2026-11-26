@@ -71,6 +71,8 @@ export interface BlockEditorCanvasProps {
   isDraggingFromPalette: boolean;
   workspaceSlug: string;
   courseId: string;
+  courseTitle?: string;
+  lessonTitle?: string;
   demoMode: boolean;
   onMinutesChange: (minutes: number) => void;
   onUndo: () => void;
@@ -87,6 +89,8 @@ export function BlockEditorCanvas({
   isDraggingFromPalette,
   workspaceSlug,
   courseId,
+  courseTitle,
+  lessonTitle,
   demoMode,
   onMinutesChange,
   onUndo,
@@ -153,6 +157,8 @@ export function BlockEditorCanvas({
                 totalCount={blocks.length}
                 workspaceSlug={workspaceSlug}
                 courseId={courseId}
+                courseTitle={courseTitle}
+                lessonTitle={lessonTitle}
                 demoMode={demoMode}
                 onChange={onUpdateBlock}
                 onMoveUp={() => onReorderBlocks(index, index - 1)}

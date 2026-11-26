@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from '@dnd-kit/react';
 import { isSortable, isSortableOperation } from '@dnd-kit/react/sortable';
 import type { LessonBlock, LessonBlockType } from '@mentrily/contracts';
@@ -22,7 +22,12 @@ import { AppIcon } from '@/components/icons/AppIcon';
 import { BlockEditorCanvas } from './BlockEditorCanvas';
 import { ContentBlockPalette } from './ContentBlockPalette';
 import { BLOCK_VISUAL, getBlockLabel } from './block-visuals';
-import { useLessonStudioStore, type LessonSaveStatus } from './lesson-store';
+import {
+  createLessonSaveFlusher,
+  useLessonStudioStore,
+  type LessonSaveSnapshot,
+  type LessonSaveStatus,
+} from './lesson-store';
 
 export interface LessonStudioWorkspaceProps {
   workspaceSlug: string;
@@ -128,11 +133,53 @@ export function LessonStudioWorkspace({
   const removeBlock = useLessonStudioStore((s) => s.removeBlock);
   const undo = useLessonStudioStore((s) => s.undo);
   const setStatus = useLessonStudioStore((s) => s.setStatus);
-  const beginSave = useLessonStudioStore((s) => s.beginSave);
-  const markSaved = useLessonStudioStore((s) => s.markSaved);
-  const markSaveError = useLessonStudioStore((s) => s.markSaveError);
+
+  const initializedUnitIdRef = useRef<string | null>(null);
+  const saveContextRef = useRef({ demoMode, workspaceSlug, courseId, unitId });
+  saveContextRef.current = { demoMode, workspaceSlug, courseId, unitId };
+
+  const flusherRef = useRef<((force?: boolean) => Promise<boolean>) | null>(null);
+  if (!flusherRef.current) {
+    flusherRef.current = createLessonSaveFlusher(async (snapshot: LessonSaveSnapshot) => {
+      const ctx = saveContextRef.current;
+      if (ctx.demoMode) {
+        try {
+          window.localStorage.setItem(
+            'mentrily-course-studio-demo',
+            JSON.stringify({
+              title: snapshot.title,
+              minutes: snapshot.minutes,
+              blocks: snapshot.blocks,
+            }),
+          );
+          return true;
+        } catch {
+          toast.error('Could not save demo draft locally.');
+          return false;
+        }
+      }
+
+      const result = await saveLessonDraftAction({
+        workspaceSlug: ctx.workspaceSlug,
+        courseId: ctx.courseId,
+        unitId: snapshot.unitId || ctx.unitId,
+        title: snapshot.title,
+        estimatedMinutes: snapshot.minutes,
+        blocks: snapshot.blocks,
+      });
+
+      if (result.error) {
+        toast.error(result.error);
+        return false;
+      }
+
+      return true;
+    });
+  }
 
   useEffect(() => {
+    if (initializedUnitIdRef.current === unitId) return;
+    initializedUnitIdRef.current = unitId;
     initLesson({
       unitId,
       title: initialTitle,
@@ -142,53 +189,9 @@ export function LessonStudioWorkspace({
     });
   }, [unitId, initialTitle, initialMinutes, initialBlocks, initialStatus, initLesson]);
 
-  const flushSave = useCallback(
-    async (force = false): Promise<boolean> => {
-      const current = useLessonStudioStore.getState();
-      if (!force && current.saveStatus !== 'dirty' && current.saveStatus !== 'error') {
-        return true;
-      }
-
-      const gen = beginSave();
-      if (demoMode) {
-        try {
-          window.localStorage.setItem(
-            'mentrily-course-studio-demo',
-            JSON.stringify({
-              title: current.title,
-              minutes: current.minutes,
-              blocks: current.blocks,
-            }),
-          );
-          markSaved(gen);
-          return true;
-        } catch {
-          markSaveError(gen);
-          toast.error('Could not save demo draft locally.');
-          return false;
-        }
-      }
-
-      const result = await saveLessonDraftAction({
-        workspaceSlug,
-        courseId,
-        unitId,
-        title: current.title,
-        estimatedMinutes: current.minutes,
-        blocks: current.blocks,
-      });
-
-      if (result.error) {
-        markSaveError(gen);
-        toast.error(result.error);
-        return false;
-      }
-
-      markSaved(gen);
-      return true;
-    },
-    [beginSave, markSaved, markSaveError, demoMode, workspaceSlug, courseId, unitId],
-  );
+  const flushSave = useCallback(async (force = false): Promise<boolean> => {
+    return flusherRef.current ? flusherRef.current(force) : true;
+  }, []);
 
   useEffect(() => {
     if (saveStatus !== 'dirty') return;
@@ -355,15 +358,17 @@ export function LessonStudioWorkspace({
               | undefined;
 
             if (sourceData?.source === 'palette' && sourceData.blockType) {
-              let insertIdx = blocks.length;
-              if (target?.id === 'empty-canvas') {
+              if (!target) return;
+              let insertIdx: number | null = null;
+              if (target.id === 'empty-canvas') {
                 insertIdx = 0;
-              } else if (typeof target?.id === 'string' && target.id.startsWith('dropzone:')) {
+              } else if (typeof target.id === 'string' && target.id.startsWith('dropzone:')) {
                 const parsed = Number(target.id.slice('dropzone:'.length));
                 if (Number.isInteger(parsed)) insertIdx = parsed;
-              } else if (target && isSortable(target)) {
+              } else if (isSortable(target)) {
                 insertIdx = target.index;
               }
+              if (insertIdx === null) return;
               insertBlockAt(sourceData.blockType, insertIdx);
               return;
             }
@@ -395,6 +400,8 @@ export function LessonStudioWorkspace({
               isDraggingFromPalette={activeDrag?.source === 'palette'}
               workspaceSlug={workspaceSlug}
               courseId={courseId}
+              courseTitle={courseTitle}
+              lessonTitle={title}
               demoMode={demoMode}
               onMinutesChange={setMinutes}
               onUndo={undo}

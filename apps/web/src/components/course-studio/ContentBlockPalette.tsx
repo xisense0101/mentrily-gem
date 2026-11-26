@@ -8,7 +8,18 @@ import { XIcon } from '@phosphor-icons/react/dist/ssr/X';
 import { AppIcon } from '@/components/icons/AppIcon';
 import { BLOCK_VISUAL, STUDIO_PALETTE_GROUPS } from './block-visuals';
 
-function PaletteTile({
+function TileContent({ entry }: { entry: PaletteBlockCatalogEntry }) {
+  const visual = BLOCK_VISUAL[entry.type];
+  return (
+    <>
+      <AppIcon icon={visual.icon} className="mx-auto mb-1 size-10 transition group-hover:scale-110" />
+      <span className="block leading-tight">{entry.label}</span>
+      <span className="mt-0.5 block text-[9px] font-semibold opacity-65">{visual.caption}</span>
+    </>
+  );
+}
+
+function DraggablePaletteTile({
   entry,
   onInsertBlock,
 }: {
@@ -39,18 +50,44 @@ function PaletteTile({
           onInsertBlock(entry.type);
         }
       }}
-      className={`group flex min-h-24 flex-col items-center justify-center rounded-2xl border border-transparent p-2 text-center text-[11px] font-bold transition duration-150 hover:-translate-y-0.5 hover:border-primary/25 hover:shadow-md active:cursor-grabbing cursor-grab ${visual.toneClass} ${
+      className={`group flex min-h-24 cursor-grab flex-col items-center justify-center rounded-2xl border border-transparent p-2 text-center text-[11px] font-bold transition duration-150 hover:-translate-y-0.5 hover:border-primary/25 hover:shadow-md active:cursor-grabbing ${visual.toneClass} ${
         isDragging ? 'opacity-45 ring-2 ring-primary' : ''
       }`}
     >
-      <AppIcon icon={visual.icon} className="mx-auto mb-1 size-10 transition group-hover:scale-110" />
-      <span className="block leading-tight">{entry.label}</span>
-      <span className="mt-0.5 block text-[9px] font-semibold opacity-65">{visual.caption}</span>
+      <TileContent entry={entry} />
     </button>
   );
 }
 
-function PaletteGroups({ onInsertBlock }: { onInsertBlock: (type: LessonBlockType) => void }) {
+function ClickPaletteTile({
+  entry,
+  onInsertBlock,
+}: {
+  entry: PaletteBlockCatalogEntry;
+  onInsertBlock: (type: LessonBlockType) => void;
+}) {
+  const visual = BLOCK_VISUAL[entry.type];
+
+  return (
+    <button
+      type="button"
+      title={`${entry.description}. Tap to add.`}
+      aria-label={`Add ${entry.label} block`}
+      onClick={() => onInsertBlock(entry.type)}
+      className={`group flex min-h-24 flex-col items-center justify-center rounded-2xl border border-transparent p-2 text-center text-[11px] font-bold transition duration-150 hover:-translate-y-0.5 hover:border-primary/25 hover:shadow-md ${visual.toneClass}`}
+    >
+      <TileContent entry={entry} />
+    </button>
+  );
+}
+
+function PaletteGroups({
+  onInsertBlock,
+  draggable,
+}: {
+  onInsertBlock: (type: LessonBlockType) => void;
+  draggable: boolean;
+}) {
   return (
     <div className="space-y-5">
       {STUDIO_PALETTE_GROUPS.map((group) => (
@@ -59,9 +96,21 @@ function PaletteGroups({ onInsertBlock }: { onInsertBlock: (type: LessonBlockTyp
             {group.title}
           </h3>
           <div className="grid grid-cols-3 gap-2">
-            {group.entries.map((entry) => (
-              <PaletteTile key={entry.type} entry={entry} onInsertBlock={onInsertBlock} />
-            ))}
+            {group.entries.map((entry) =>
+              draggable ? (
+                <DraggablePaletteTile
+                  key={entry.type}
+                  entry={entry}
+                  onInsertBlock={onInsertBlock}
+                />
+              ) : (
+                <ClickPaletteTile
+                  key={entry.type}
+                  entry={entry}
+                  onInsertBlock={onInsertBlock}
+                />
+              ),
+            )}
           </div>
         </section>
       ))}
@@ -101,7 +150,7 @@ export function ContentBlockPalette({
         <p className="mt-1 mb-4 text-xs text-muted-ink">
           Drag a tile onto the canvas or click/press Enter to append.
         </p>
-        <PaletteGroups onInsertBlock={onInsertBlock} />
+        <PaletteGroups onInsertBlock={onInsertBlock} draggable />
       </aside>
 
       <div className="fixed right-4 bottom-5 z-30 xl:hidden">
@@ -147,6 +196,7 @@ export function ContentBlockPalette({
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto pr-1">
               <PaletteGroups
+                draggable={false}
                 onInsertBlock={(type) => {
                   onInsertBlock(type);
                   onMobileOpenChange(false);

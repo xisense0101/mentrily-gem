@@ -17,6 +17,11 @@ export interface InitLessonInput {
   status?: 'draft' | 'published';
 }
 
+interface EditCoalesceMeta {
+  key: string;
+  timestamp: number;
+}
+
 export interface LessonStudioState {
   unitId: string;
   title: string;
@@ -24,6 +29,7 @@ export interface LessonStudioState {
   blocks: LessonBlock[];
   status: 'draft' | 'published';
   history: LessonSnapshot[];
+  lastEditMeta: EditCoalesceMeta | null;
   saveStatus: LessonSaveStatus;
   saveGeneration: number;
   lastSavedAt: string | null;
@@ -43,6 +49,7 @@ export interface LessonStudioState {
 }
 
 const MAX_HISTORY_SIZE = 30;
+const HISTORY_COALESCE_WINDOW_MS = 600;
 const MIN_MINUTES = 1;
 const MAX_MINUTES = 600;
 
@@ -71,6 +78,11 @@ function pushSnapshot(history: readonly LessonSnapshot[], state: LessonSnapshot)
   return [...history.slice(-(MAX_HISTORY_SIZE - 1)), snapshot];
 }
 
+function shouldCoalesce(lastEditMeta: EditCoalesceMeta | null, key: string, now: number): boolean {
+  if (!lastEditMeta) return false;
+  return lastEditMeta.key === key && now - lastEditMeta.timestamp <= HISTORY_COALESCE_WINDOW_MS;
+}
+
 export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
   unitId: '',
   title: '',
@@ -78,6 +90,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
   blocks: [],
   status: 'draft',
   history: [],
+  lastEditMeta: null,
   saveStatus: 'saved',
   saveGeneration: 0,
   lastSavedAt: null,
@@ -90,6 +103,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
       blocks: cloneBlocks(blocks),
       status,
       history: [],
+      lastEditMeta: null,
       saveStatus: 'saved',
       saveGeneration: 0,
       lastSavedAt: null,
@@ -97,11 +111,14 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
   },
 
   setTitle: (title) => {
+    const now = Date.now();
     set((state) => {
       if (state.title === title) return state;
+      const coalesce = shouldCoalesce(state.lastEditMeta, 'title', now);
       return {
         title,
-        history: pushSnapshot(state.history, state),
+        history: coalesce ? state.history : pushSnapshot(state.history, state),
+        lastEditMeta: { key: 'title', timestamp: now },
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -110,12 +127,15 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
 
   setMinutes: (minutes) => {
     if (!Number.isFinite(minutes)) return;
+    const now = Date.now();
     set((state) => {
       const nextMinutes = clampMinutes(minutes, state.minutes);
       if (state.minutes === nextMinutes) return state;
+      const coalesce = shouldCoalesce(state.lastEditMeta, 'minutes', now);
       return {
         minutes: nextMinutes,
-        history: pushSnapshot(state.history, state),
+        history: coalesce ? state.history : pushSnapshot(state.history, state),
+        lastEditMeta: { key: 'minutes', timestamp: now },
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -131,6 +151,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
       return {
         blocks: nextBlocks,
         history: pushSnapshot(state.history, state),
+        lastEditMeta: null,
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -155,6 +176,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
       return {
         blocks: nextBlocks,
         history: pushSnapshot(state.history, state),
+        lastEditMeta: null,
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -162,13 +184,17 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
   },
 
   updateBlock: (block) => {
+    const now = Date.now();
+    const editKey = `block:${block.id}`;
     set((state) => {
       const index = state.blocks.findIndex((item) => item.id === block.id);
       if (index === -1) return state;
       const nextBlocks = state.blocks.map((item, idx) => (idx === index ? cloneBlock(block) : item));
+      const coalesce = shouldCoalesce(state.lastEditMeta, editKey, now);
       return {
         blocks: nextBlocks,
-        history: pushSnapshot(state.history, state),
+        history: coalesce ? state.history : pushSnapshot(state.history, state),
+        lastEditMeta: { key: editKey, timestamp: now },
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -186,6 +212,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
       return {
         blocks: nextBlocks,
         history: pushSnapshot(state.history, state),
+        lastEditMeta: null,
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -199,6 +226,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
       return {
         blocks: nextBlocks,
         history: pushSnapshot(state.history, state),
+        lastEditMeta: null,
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -214,6 +242,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
         title: previous.title,
         minutes: previous.minutes,
         history: state.history.slice(0, -1),
+        lastEditMeta: null,
         saveGeneration: state.saveGeneration + 1,
         saveStatus: 'dirty',
       };
@@ -253,3 +282,70 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
     });
   },
 }));
+
+export interface LessonSaveSnapshot {
+  unitId: string;
+  title: string;
+  minutes: number;
+  blocks: LessonBlock[];
+}
+
+/**
+ * Serializes draft saves and awaits any in-flight save before re-checking dirty state,
+ * guaranteeing Preview / Done / Publish never proceed ahead of uncommitted edits.
+ */
+export function createLessonSaveFlusher(
+  executeSave: (snapshot: LessonSaveSnapshot) => Promise<boolean>,
+) {
+  let activeFlush: Promise<boolean> | null = null;
+
+  return async function flushSave(force = false): Promise<boolean> {
+    if (activeFlush) {
+      const previousOk = await activeFlush;
+      const afterWait = useLessonStudioStore.getState();
+      if (!force && afterWait.saveStatus === 'saved') {
+        return previousOk;
+      }
+    }
+
+    const run = async (): Promise<boolean> => {
+      let shouldForce = force;
+      while (true) {
+        const current = useLessonStudioStore.getState();
+        if (!shouldForce && current.saveStatus !== 'dirty' && current.saveStatus !== 'error') {
+          return current.saveStatus === 'saved';
+        }
+        shouldForce = false;
+
+        const gen = current.beginSave();
+        const ok = await executeSave({
+          unitId: current.unitId,
+          title: current.title,
+          minutes: current.minutes,
+          blocks: cloneBlocks(current.blocks),
+        });
+
+        if (!ok) {
+          useLessonStudioStore.getState().markSaveError(gen);
+          return false;
+        }
+
+        useLessonStudioStore.getState().markSaved(gen);
+        const after = useLessonStudioStore.getState();
+        if (after.saveStatus !== 'dirty') {
+          return after.saveStatus === 'saved';
+        }
+      }
+    };
+
+    const promise = run();
+    activeFlush = promise;
+    try {
+      return await promise;
+    } finally {
+      if (activeFlush === promise) {
+        activeFlush = null;
+      }
+    }
+  };
+}
