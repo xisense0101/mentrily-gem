@@ -22,6 +22,7 @@ function isPrivateIpv4(ip: string): boolean {
   if (octets.some((octet) => octet < 0 || octet > 255)) return true;
   const [a, b] = octets;
   if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
@@ -40,22 +41,45 @@ function hasObfuscatedNumericHost(rawUrl: string): boolean {
   return segments.some((segment) => /^(?:0x[0-9a-f]+|0[0-7]+)$/i.test(segment));
 }
 
+function decodeHexPairToIpv4(highHex: string, lowHex: string): string {
+  const high = Number.parseInt(highHex, 16);
+  const low = Number.parseInt(lowHex, 16);
+  return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
+}
+
+function isIpv4SuffixBlocked(suffix: string): boolean {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(suffix)) {
+    return isPrivateIpv4(suffix);
+  }
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(suffix);
+  if (!hexMatch) return true;
+  return isPrivateIpv4(decodeHexPairToIpv4(hexMatch[1], hexMatch[2]));
+}
+
+function isIpv4CompatibleIpv6Blocked(suffix: string): boolean {
+  if (/^[0-9a-f]{1,4}$/i.test(suffix)) {
+    return true;
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(suffix)) {
+    return isPrivateIpv4(suffix);
+  }
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(suffix);
+  if (!hexMatch) return false;
+  return isPrivateIpv4(decodeHexPairToIpv4(hexMatch[1], hexMatch[2]));
+}
+
 function isBlockedIpv6(ipv6: string): boolean {
   if (BLOCKED_HOSTNAMES.has(ipv6)) return true;
   if (/^f[cd][0-9a-f]{0,2}:/i.test(ipv6)) return true;
   if (/^fe[89ab][0-9a-f]?:/i.test(ipv6)) return true;
-  if (!ipv6.startsWith('::ffff:')) return false;
-
-  const mapped = ipv6.slice('::ffff:'.length);
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(mapped)) {
-    return isPrivateIpv4(mapped);
+  if (/^ff[0-9a-f]{0,2}:/i.test(ipv6)) return true;
+  if (ipv6.startsWith('::ffff:')) {
+    return isIpv4SuffixBlocked(ipv6.slice('::ffff:'.length));
   }
-  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(mapped);
-  if (!hexMatch) return true;
-  const high = Number.parseInt(hexMatch[1], 16);
-  const low = Number.parseInt(hexMatch[2], 16);
-  const dotted = `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
-  return isPrivateIpv4(dotted);
+  if (ipv6.startsWith('::')) {
+    return isIpv4CompatibleIpv6Blocked(ipv6.slice(2));
+  }
+  return false;
 }
 
 /** Validates that a URL uses public HTTPS and rejects loopback, link-local, RFC1918, ULA, and obfuscated IPs. */
@@ -279,9 +303,17 @@ export const LessonBlockSchema = z.discriminatedUnion('type', [
 ]);
 export type LessonBlock = z.infer<typeof LessonBlockSchema>;
 
-export const UnitDraftPayloadSchema = z.object({
-  blocks: z.array(LessonBlockSchema).max(100),
-});
+export const MAX_UNIT_DRAFT_BYTES = 262_144;
+const utf8Encoder = new TextEncoder();
+
+export const UnitDraftPayloadSchema = z
+  .object({
+    blocks: z.array(LessonBlockSchema).max(100),
+  })
+  .refine(
+    (payload) => utf8Encoder.encode(JSON.stringify(payload)).length <= MAX_UNIT_DRAFT_BYTES,
+    `Unit draft payload must not exceed ${MAX_UNIT_DRAFT_BYTES} bytes (256 KB)`,
+  );
 export type UnitDraftPayload = z.infer<typeof UnitDraftPayloadSchema>;
 
 export type PaletteBlockCategory = 'content' | 'interactive' | 'marketing';
@@ -383,12 +415,21 @@ function nonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function pushSafeBlock<T extends LessonBlock>(target: LessonBlock[], schema: z.ZodType<T>, candidate: unknown): boolean {
+  const parsed = schema.safeParse(candidate);
+  if (!parsed.success) return false;
+  target.push(parsed.data);
+  return true;
+}
+
 function normalizeLegacyQuiz(raw: Record<string, unknown>, id: string): LessonBlock | null {
-  const question = nonEmptyString(raw.quizQuestion);
+  const question = nonEmptyString(raw.quizQuestion)?.slice(0, 1000);
   if (!question) return null;
 
   const rawChoices = Array.isArray(raw.quizChoices)
-    ? raw.quizChoices.filter((choice): choice is string => typeof choice === 'string' && choice.trim().length > 0)
+    ? raw.quizChoices
+        .filter((choice): choice is string => typeof choice === 'string' && choice.trim().length > 0)
+        .map((choice) => choice.slice(0, 400))
     : [];
   const choices =
     rawChoices.length >= 2
@@ -400,7 +441,8 @@ function normalizeLegacyQuiz(raw: Record<string, unknown>, id: string): LessonBl
     : 0;
   const correctIndex = Math.max(0, Math.min(choices.length - 1, rawIndex));
 
-  return QuizBlockSchema.parse({ id, type: 'quiz', question, choices, correctIndex });
+  const parsed = QuizBlockSchema.safeParse({ id, type: 'quiz', question, choices, correctIndex });
+  return parsed.success ? parsed.data : null;
 }
 
 /** Normalizes structured `blocks` or legacy unit JSON payloads into ordered LessonBlock items. */
@@ -413,10 +455,7 @@ export function normalizeUnitContentToBlocks(kind: UnitKind | string, rawContent
   if (Array.isArray(record.blocks)) {
     const validBlocks: LessonBlock[] = [];
     for (const candidate of record.blocks) {
-      const parsed = LessonBlockSchema.safeParse(candidate);
-      if (parsed.success) {
-        validBlocks.push(parsed.data);
-      }
+      pushSafeBlock(validBlocks, LessonBlockSchema, candidate);
     }
     return validBlocks;
   }
@@ -424,56 +463,52 @@ export function normalizeUnitContentToBlocks(kind: UnitKind | string, rawContent
   const normalized: LessonBlock[] = [];
   const nextId = () => `legacy-block-${normalized.length}`;
 
-  const html = nonEmptyString(record.html);
+  const html = nonEmptyString(record.html)?.slice(0, 50_000);
   const summary = nonEmptyString(record.summary);
   if (html) {
-    normalized.push(TextBlockSchema.parse({ id: nextId(), type: 'text', html }));
+    pushSafeBlock(normalized, TextBlockSchema, { id: nextId(), type: 'text', html });
   } else if (summary) {
-    normalized.push(TextBlockSchema.parse({ id: nextId(), type: 'text', html: `<p>${escapeHtml(summary)}</p>` }));
+    pushSafeBlock(normalized, TextBlockSchema, {
+      id: nextId(),
+      type: 'text',
+      html: `<p>${escapeHtml(summary)}</p>`.slice(0, 50_000),
+    });
   }
 
   const objective = nonEmptyString(record.objective);
-  const template = nonEmptyString(record.template);
-  const starterCode = nonEmptyString(record.starterCode);
+  const template = nonEmptyString(record.template)?.slice(0, 120);
+  const starterCode = nonEmptyString(record.starterCode)?.slice(0, 40_000);
   let starterCodeConsumed = false;
 
   if (objective || template) {
     if (kind === 'CYBER_LAB') {
-      normalized.push(
-        CyberLabBlockSchema.parse({
-          id: nextId(),
-          type: 'cyber_lab',
-          presetId: template ?? 'cyber-network-triage',
-          objective: objective ?? '',
-        }),
-      );
+      pushSafeBlock(normalized, CyberLabBlockSchema, {
+        id: nextId(),
+        type: 'cyber_lab',
+        presetId: template ?? 'cyber-network-triage',
+        objective: (objective ?? '').slice(0, 2000),
+      });
     } else if (kind === 'AI_LAB') {
-      normalized.push(
-        AiLabBlockSchema.parse({
-          id: nextId(),
-          type: 'ai_lab',
-          presetId: template ?? 'ai-gpu-finetune',
-          objective: objective ?? '',
-        }),
-      );
+      pushSafeBlock(normalized, AiLabBlockSchema, {
+        id: nextId(),
+        type: 'ai_lab',
+        presetId: template ?? 'ai-gpu-finetune',
+        objective: (objective ?? '').slice(0, 2000),
+      });
     } else if (kind === 'NOTEBOOK') {
       starterCodeConsumed = Boolean(starterCode);
-      normalized.push(
-        NotebookBlockSchema.parse({
-          id: nextId(),
-          type: 'notebook',
-          starterPython: starterCode ?? '',
-          objective: objective ?? '',
-        }),
-      );
+      pushSafeBlock(normalized, NotebookBlockSchema, {
+        id: nextId(),
+        type: 'notebook',
+        starterPython: starterCode ?? '',
+        objective: (objective ?? '').slice(0, 2000),
+      });
     } else if (objective && !html && !summary) {
-      normalized.push(
-        TextBlockSchema.parse({
-          id: nextId(),
-          type: 'text',
-          html: `<p>${escapeHtml(objective)}</p>`,
-        }),
-      );
+      pushSafeBlock(normalized, TextBlockSchema, {
+        id: nextId(),
+        type: 'text',
+        html: `<p>${escapeHtml(objective)}</p>`.slice(0, 50_000),
+      });
     }
   }
 
@@ -483,22 +518,21 @@ export function normalizeUnitContentToBlocks(kind: UnitKind | string, rawContent
   }
 
   if (starterCode && !starterCodeConsumed) {
-    const language = nonEmptyString(record.language) ?? 'python';
-    const expectedStdout = typeof record.expectedStdout === 'string' ? record.expectedStdout : '';
-    normalized.push(
-      CodeBlockSchema.parse({
-        id: nextId(),
-        type: 'code',
-        language,
-        starterCode,
-        expectedStdout,
-      }),
-    );
+    const language = (nonEmptyString(record.language) ?? 'python').slice(0, 40);
+    const expectedStdout =
+      typeof record.expectedStdout === 'string' ? record.expectedStdout.slice(0, 10_000) : '';
+    pushSafeBlock(normalized, CodeBlockSchema, {
+      id: nextId(),
+      type: 'code',
+      language,
+      starterCode,
+      expectedStdout,
+    });
   }
 
   const legacyUrl = nonEmptyString(record.url);
-  if (kind === 'VIDEO' && legacyUrl && isSafeExternalHttpsUrl(legacyUrl)) {
-    normalized.push(VideoBlockSchema.parse({ id: nextId(), type: 'video', url: legacyUrl, title: '' }));
+  if (kind === 'VIDEO' && legacyUrl && legacyUrl.length <= 2048 && isSafeExternalHttpsUrl(legacyUrl)) {
+    pushSafeBlock(normalized, VideoBlockSchema, { id: nextId(), type: 'video', url: legacyUrl, title: '' });
   }
 
   return normalized;

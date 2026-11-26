@@ -135,6 +135,8 @@ describe('@mentrily/contracts domain contracts', () => {
     expect(safeExternalHttpsUrl.safeParse('https://www.youtube.com/embed/dQw4w9WgXcQ').success).toBe(true);
     expect(safeExternalHttpsUrl.safeParse('https://172.15.0.1/asset.png').success).toBe(true);
     expect(safeExternalHttpsUrl.safeParse('https://172.32.0.1/asset.png').success).toBe(true);
+    expect(safeExternalHttpsUrl.safeParse('https://100.63.255.255/asset.png').success).toBe(true);
+    expect(safeExternalHttpsUrl.safeParse('https://100.128.0.1/asset.png').success).toBe(true);
 
     const blockedUrls = [
       '',
@@ -148,15 +150,22 @@ describe('@mentrily/contracts domain contracts', () => {
       'https://0.0.0.0/',
       'https://127.0.0.1/internal',
       'https://10.0.0.1/internal',
+      'https://100.64.0.1/cgnat',
+      'https://100.127.255.254/cgnat',
       'https://192.168.1.1/router',
       'https://172.16.0.1/vpc',
       'https://172.31.255.255/vpc',
       'https://169.254.169.254/latest/meta-data',
       'https://[::1]/',
       'https://[::]/',
+      'https://[::127.0.0.1]/',
+      'https://[::10.0.0.1]/',
+      'https://[::192.168.1.1]/',
+      'https://[::0.0.1.2]/',
       'https://[fc00::1]/',
       'https://[fd12:3456::1]/',
       'https://[fe80::1]/',
+      'https://[ff02::1]/',
       'https://[::ffff:127.0.0.1]/',
       'https://2130706433/',
       'https://0x7f000001/',
@@ -252,5 +261,45 @@ describe('@mentrily/contracts domain contracts', () => {
       kind: 'CYBER_LAB',
       executionProvider: 'e2b',
     });
+  });
+
+  it('enforces the 256 KB serialized JSON ceiling on UnitDraftPayloadSchema and clamps oversized legacy fields safely', () => {
+    const oversizedScenePayload = {
+      blocks: [
+        {
+          id: 'wb-huge',
+          type: 'whiteboard' as const,
+          title: 'Huge Board',
+          scene: { blob: 'x'.repeat(270_000) },
+        },
+      ],
+    };
+    expect(UnitDraftPayloadSchema.safeParse(oversizedScenePayload).success).toBe(false);
+
+    const multiBlockOversizedPayload = {
+      blocks: Array.from({ length: 6 }, (_, index) => ({
+        id: `txt-${index}`,
+        type: 'text' as const,
+        html: 'a'.repeat(45_000),
+      })),
+    };
+    expect(UnitDraftPayloadSchema.safeParse(multiBlockOversizedPayload).success).toBe(false);
+
+    const legacyOversized = normalizeUnitContentToBlocks('CYBER_LAB', {
+      html: 'h'.repeat(60_000),
+      objective: 'o'.repeat(3_000),
+      quizQuestion: 'q'.repeat(1_500),
+      quizChoices: ['c'.repeat(500), 'd'.repeat(500)],
+      correctChoiceIndex: 1,
+      starterCode: 's'.repeat(50_000),
+    });
+
+    expect(legacyOversized.map((b) => b.type)).toEqual(['text', 'cyber_lab', 'quiz', 'code']);
+    expect(LessonBlockSchema.array().safeParse(legacyOversized).success).toBe(true);
+    expect((legacyOversized[0] as Extract<(typeof legacyOversized)[number], { type: 'text' }>).html).toHaveLength(50_000);
+    expect((legacyOversized[1] as Extract<(typeof legacyOversized)[number], { type: 'cyber_lab' }>).objective).toHaveLength(2_000);
+    expect((legacyOversized[2] as Extract<(typeof legacyOversized)[number], { type: 'quiz' }>).question).toHaveLength(1_000);
+    expect((legacyOversized[2] as Extract<(typeof legacyOversized)[number], { type: 'quiz' }>).choices[0]).toHaveLength(400);
+    expect((legacyOversized[3] as Extract<(typeof legacyOversized)[number], { type: 'code' }>).starterCode).toHaveLength(40_000);
   });
 });
