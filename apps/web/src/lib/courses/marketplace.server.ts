@@ -2,6 +2,7 @@ import 'server-only';
 import type { MarketplaceCourseItem } from '@/components/marketplace/MarketplaceSplitWorkbench';
 import type { EditorialIllustrationName } from '@/components/illustrations/EditorialIllustration';
 import { createSupabaseServerClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { isValidCourseAssetPath, signCourseThumbnailUrls } from './storage-urls.server';
 
 const CATEGORY_META: Record<
   string,
@@ -81,7 +82,7 @@ export async function loadLiveMarketplaceListings(
 
     const { data, error } = await supabase
       .from('courses')
-      .select('id, slug, title, category, price_cents, organizations!inner(name, slug)')
+      .select('id, slug, title, category, price_cents, thumbnail_path, organizations!inner(name, slug)')
       .eq('status', 'published')
       .eq('visibility', 'marketplace')
       .order('updated_at', { ascending: false })
@@ -89,6 +90,15 @@ export async function loadLiveMarketplaceListings(
 
     if (error || !Array.isArray(data) || data.length === 0) {
       return fallbackListings;
+    }
+
+    const thumbnailPaths = data
+      .map((row) => (row && typeof row === 'object' ? (row as Record<string, unknown>).thumbnail_path : null))
+      .filter((path): path is string => isValidCourseAssetPath(path));
+
+    let signedThumbnails = await signCourseThumbnailUrls(thumbnailPaths);
+    if (thumbnailPaths.length > 0 && Object.keys(signedThumbnails).length === 0) {
+      signedThumbnails = await signCourseThumbnailUrls(thumbnailPaths, supabase);
     }
 
     const liveItems: MarketplaceCourseItem[] = [];
@@ -102,6 +112,8 @@ export async function loadLiveMarketplaceListings(
       const title = typeof r.title === 'string' ? r.title : null;
       const categoryKey = typeof r.category === 'string' ? r.category : 'general';
       const priceCents = typeof r.price_cents === 'number' && Number.isFinite(r.price_cents) ? r.price_cents : 0;
+      const thumbnailPath = isValidCourseAssetPath(r.thumbnail_path) ? r.thumbnail_path.trim() : null;
+      const thumbnailUrl = thumbnailPath ? signedThumbnails[thumbnailPath] : undefined;
       const org = r.organizations && !Array.isArray(r.organizations) && typeof r.organizations === 'object'
         ? (r.organizations as Record<string, unknown>)
         : null;
@@ -121,6 +133,7 @@ export async function loadLiveMarketplaceListings(
         creator: orgName,
         vendorConnectAccountId: `acct_${orgSlug.replace(/[^a-z0-9]/g, '_')}`,
         href: `/w/${orgSlug}/courses/${id}`,
+        ...(thumbnailUrl ? { thumbnailUrl } : {}),
         illustration: meta.illustration,
         accent: meta.accent,
         stack: meta.stack,

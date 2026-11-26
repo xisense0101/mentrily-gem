@@ -22,6 +22,7 @@ export interface MarketplaceCourseItem {
   creator: string;
   vendorConnectAccountId: string;
   href?: string;
+  thumbnailUrl?: string;
   illustration: EditorialIllustrationName;
   accent: 'primary' | 'warm' | 'ink';
   stack: string[];

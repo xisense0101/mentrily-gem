@@ -1,140 +1,70 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { UnitDraftPayloadSchema, type UnitDraftPayload } from '@mentrily/contracts';
+import {
+  CourseRepositoryError,
+  UUID_PATTERN,
+  isPlainRecord,
+  isValidCourseThumbnailPath,
+  parseCourse,
+  parseDashboardStats,
+  parseModule,
+  parseSubmitFeedbackPayload,
+  parseUnit,
+  requireDistinctUuidList,
+  requireUuid,
+  validateUnitSubmissionInput,
+  type AddCourseUnitInput,
+  type CourseModule,
+  type CourseStructure,
+  type CourseSummary,
+  type CourseUnit,
+  type CourseWorkspaceView,
+  type CreateCourseDraftInput,
+  type SubmitCourseUnitResult,
+  type UpdateCourseOverviewInput,
+  type WorkspaceDashboardStats,
+  type WorkspaceMonthlyActivityPoint,
+  type WorkspaceProgressBreakdown,
+  type WorkspaceTopLearner,
+  type WorkspaceWeeklyActivityPoint,
+} from './repository-parsers';
+
+export {
+  CourseRepositoryError,
+  type AddCourseUnitInput,
+  type CourseModule,
+  type CourseStructure,
+  type CourseSummary,
+  type CourseUnit,
+  type CourseWorkspaceView,
+  type CreateCourseDraftInput,
+  type SubmitCourseUnitResult,
+  type UpdateCourseOverviewInput,
+  type WorkspaceDashboardStats,
+  type WorkspaceMonthlyActivityPoint,
+  type WorkspaceProgressBreakdown,
+  type WorkspaceTopLearner,
+  type WorkspaceWeeklyActivityPoint,
+};
 
 type CourseClient = Pick<SupabaseClient, 'auth' | 'from' | 'rpc'>;
 
 const AUTHOR_ROLES = new Set(['owner', 'partner_admin', 'admin', 'instructor']);
 const CATEGORIES = new Set(['general', 'software', 'cybersecurity', 'ai_ml', 'data_science', 'cloud_devops']);
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export class CourseRepositoryError extends Error {
-  constructor(
-    readonly code: 'unauthorized' | 'unavailable' | 'invalid_input',
-    message: string,
-  ) {
-    super(message);
-    this.name = 'CourseRepositoryError';
-  }
-}
-
-export interface CourseSummary {
-  id: string;
-  organizationId: string;
-  slug: string;
-  title: string;
-  description: string;
-  category: string;
-  status: 'draft' | 'in_review' | 'published' | 'archived';
-  visibility: 'organization' | 'marketplace' | 'unlisted';
-  priceCents: number;
-  currency: string;
-  currentRevision: number;
-  updatedAt: string;
-}
-
-export interface CourseUnit {
-  id: string;
-  moduleId: string;
-  title: string;
-  kind: string;
-  executionProvider: string;
-  content: Record<string, unknown>;
-  estimatedMinutes: number;
-  position: number;
-}
-
-export interface CourseModule {
-  id: string;
-  title: string;
-  summary: string;
-  position: number;
-  units: CourseUnit[];
-}
-
-export interface CourseStructure extends CourseSummary {
-  modules: CourseModule[];
-}
-
-export interface CreateCourseDraftInput {
-  organizationId: string;
-  title: string;
-  description?: string;
-  category?: string;
-}
-
-function requireUuid(value: string): void {
-  if (!UUID_PATTERN.test(value)) {
-    throw new CourseRepositoryError('invalid_input', 'A valid identifier is required.');
-  }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new CourseRepositoryError('unavailable', 'Course data is unavailable.');
-  }
-  return value as Record<string, unknown>;
-}
-
-function stringField(row: Record<string, unknown>, key: string): string {
-  if (typeof row[key] !== 'string') {
-    throw new CourseRepositoryError('unavailable', 'Course data is unavailable.');
-  }
-  return row[key] as string;
-}
-
-function numberField(row: Record<string, unknown>, key: string): number {
-  if (typeof row[key] !== 'number' || !Number.isFinite(row[key])) {
-    throw new CourseRepositoryError('unavailable', 'Course data is unavailable.');
-  }
-  return row[key] as number;
-}
-
-function parseCourse(raw: unknown): CourseSummary {
-  const row = record(raw);
-  const status = stringField(row, 'status');
-  const visibility = stringField(row, 'visibility');
-  if (!['draft', 'in_review', 'published', 'archived'].includes(status) ||
-      !['organization', 'marketplace', 'unlisted'].includes(visibility)) {
-    throw new CourseRepositoryError('unavailable', 'Course data is unavailable.');
-  }
-  return {
-    id: stringField(row, 'id'),
-    organizationId: stringField(row, 'organization_id'),
-    slug: stringField(row, 'slug'),
-    title: stringField(row, 'title'),
-    description: stringField(row, 'description'),
-    category: stringField(row, 'category'),
-    status: status as CourseSummary['status'],
-    visibility: visibility as CourseSummary['visibility'],
-    priceCents: numberField(row, 'price_cents'),
-    currency: stringField(row, 'currency'),
-    currentRevision: numberField(row, 'current_revision'),
-    updatedAt: stringField(row, 'updated_at'),
-  };
-}
-
-function parseModule(raw: unknown): Omit<CourseModule, 'units'> {
-  const row = record(raw);
-  return {
-    id: stringField(row, 'id'),
-    title: stringField(row, 'title'),
-    summary: stringField(row, 'summary'),
-    position: numberField(row, 'position'),
-  };
-}
-
-function parseUnit(raw: unknown): CourseUnit {
-  const row = record(raw);
-  return {
-    id: stringField(row, 'id'),
-    moduleId: stringField(row, 'module_id'),
-    title: stringField(row, 'title'),
-    kind: stringField(row, 'kind'),
-    executionProvider: stringField(row, 'execution_provider'),
-    content: record(row.content),
-    estimatedMinutes: numberField(row, 'estimated_minutes'),
-    position: numberField(row, 'position'),
-  };
-}
+const COURSE_SELECT_COLUMNS =
+  'id, organization_id, slug, title, description, category, status, visibility, price_cents, currency, thumbnail_path, current_revision, updated_at';
+const UNIT_KINDS = new Set<AddCourseUnitInput['kind']>([
+  'TEXT',
+  'VIDEO',
+  'CODE',
+  'NOTEBOOK',
+  'CYBER_LAB',
+  'AI_LAB',
+  'WHITEBOARD',
+  'LIVE_SESSION',
+  'QUIZ',
+]);
+const VISIBILITIES = new Set<CourseSummary['visibility']>(['organization', 'marketplace', 'unlisted']);
 
 async function requireAuthor(client: CourseClient, organizationId: string): Promise<void> {
   requireUuid(organizationId);
@@ -154,12 +84,45 @@ async function requireAuthor(client: CourseClient, organizationId: string): Prom
   }
 }
 
+async function requireCourseOwnedByOrg(client: CourseClient, organizationId: string, courseId: string): Promise<void> {
+  requireUuid(courseId);
+  await requireAuthor(client, organizationId);
+  const { data, error } = await client
+    .from('courses')
+    .select('id')
+    .eq('id', courseId)
+    .eq('organization_id', organizationId)
+    .maybeSingle();
+  if (error) throw new CourseRepositoryError('unavailable', 'Course could not be verified.');
+  if (!data) throw new CourseRepositoryError('unauthorized', 'Course does not belong to this workspace.');
+}
+
+async function requireAuthenticatedUser(client: CourseClient): Promise<void> {
+  const { data: auth, error } = await client.auth.getUser();
+  if (error || !auth.user) {
+    throw new CourseRepositoryError('unauthorized', 'Sign in to access course progress.');
+  }
+}
+
+function groupUnitsByModule(modulesRaw: unknown[], units: CourseUnit[]): CourseModule[] {
+  const unitsByModule = new Map<string, CourseUnit[]>();
+  for (const unit of units) {
+    const group = unitsByModule.get(unit.moduleId) ?? [];
+    group.push(unit);
+    unitsByModule.set(unit.moduleId, group);
+  }
+  return modulesRaw.map((raw) => {
+    const mod = parseModule(raw);
+    return { ...mod, units: unitsByModule.get(mod.id) ?? [] };
+  });
+}
+
 /** Lists courses in one verified author workspace; RLS is an additional database boundary. */
 export async function listCreatorCourses(client: CourseClient, organizationId: string): Promise<CourseSummary[]> {
   await requireAuthor(client, organizationId);
   const { data, error } = await client
     .from('courses')
-    .select('id, organization_id, slug, title, description, category, status, visibility, price_cents, currency, current_revision, updated_at')
+    .select(COURSE_SELECT_COLUMNS)
     .eq('organization_id', organizationId)
     .order('updated_at', { ascending: false });
   if (error) throw new CourseRepositoryError('unavailable', 'Courses could not be loaded.');
@@ -200,7 +163,7 @@ export async function getCreatorCourseStructure(
   await requireAuthor(client, organizationId);
   const { data: course, error: courseError } = await client
     .from('courses')
-    .select('id, organization_id, slug, title, description, category, status, visibility, price_cents, currency, current_revision, updated_at')
+    .select(COURSE_SELECT_COLUMNS)
     .eq('id', courseId)
     .eq('organization_id', organizationId)
     .maybeSingle();
@@ -209,59 +172,20 @@ export async function getCreatorCourseStructure(
 
   const [modulesResult, unitsResult] = await Promise.all([
     client.from('course_modules').select('id, title, summary, position').eq('course_id', courseId).order('position'),
-    client.from('course_units').select('id, module_id, title, kind, execution_provider, content, estimated_minutes, position')
-      .eq('course_id', courseId).order('position'),
+    client
+      .from('course_units')
+      .select('id, module_id, title, kind, execution_provider, status, content, draft_content, estimated_minutes, position')
+      .eq('course_id', courseId)
+      .order('position'),
   ]);
   if (modulesResult.error || unitsResult.error) {
     throw new CourseRepositoryError('unavailable', 'Course structure could not be loaded.');
   }
-  const units = (unitsResult.data ?? []).map(parseUnit);
-  const unitsByModule = new Map<string, CourseUnit[]>();
-  for (const unit of units) {
-    const group = unitsByModule.get(unit.moduleId) ?? [];
-    group.push(unit);
-    unitsByModule.set(unit.moduleId, group);
-  }
+  const units = (unitsResult.data ?? []).map((raw: unknown) => parseUnit(raw, { isAuthor: true }));
   return {
     ...parseCourse(course),
-    modules: (modulesResult.data ?? []).map((raw) => {
-      const module = parseModule(raw);
-      return { ...module, units: unitsByModule.get(module.id) ?? [] };
-    }),
+    modules: groupUnitsByModule(modulesResult.data ?? [], units),
   };
-}
-
-export interface AddCourseUnitInput {
-  moduleId: string;
-  title: string;
-  kind: 'TEXT' | 'VIDEO' | 'CODE' | 'NOTEBOOK' | 'CYBER_LAB' | 'AI_LAB' | 'WHITEBOARD' | 'LIVE_SESSION' | 'QUIZ';
-  executionProvider?: 'none' | 'onlinecompiler' | 'judge0' | 'piston' | 'jupyterlite' | 'webcontainer' | 'e2b' | 'modal' | 'kata';
-  content?: Record<string, unknown>;
-  estimatedMinutes?: number;
-}
-
-const UNIT_KINDS = new Set<AddCourseUnitInput['kind']>([
-  'TEXT', 'VIDEO', 'CODE', 'NOTEBOOK', 'CYBER_LAB', 'AI_LAB', 'WHITEBOARD', 'LIVE_SESSION', 'QUIZ',
-]);
-
-async function requireCourseOwnedByOrg(client: CourseClient, organizationId: string, courseId: string): Promise<void> {
-  requireUuid(courseId);
-  await requireAuthor(client, organizationId);
-  const { data, error } = await client
-    .from('courses')
-    .select('id')
-    .eq('id', courseId)
-    .eq('organization_id', organizationId)
-    .maybeSingle();
-  if (error) throw new CourseRepositoryError('unavailable', 'Course could not be verified.');
-  if (!data) throw new CourseRepositoryError('unauthorized', 'Course does not belong to this workspace.');
-}
-
-async function requireAuthenticatedUser(client: CourseClient): Promise<void> {
-  const { data: auth, error } = await client.auth.getUser();
-  if (error || !auth.user) {
-    throw new CourseRepositoryError('unauthorized', 'Sign in to access course progress.');
-  }
 }
 
 export async function addCourseModule(
@@ -306,9 +230,10 @@ export async function addCourseUnit(
     .eq('id', input.moduleId)
     .maybeSingle();
   if (modErr) throw new CourseRepositoryError('unavailable', 'Module could not be verified.');
-  const modCourseId = modRow && typeof (modRow as Record<string, unknown>).course_id === 'string'
-    ? ((modRow as Record<string, unknown>).course_id as string)
-    : null;
+  const modCourseId =
+    modRow && typeof (modRow as Record<string, unknown>).course_id === 'string'
+      ? ((modRow as Record<string, unknown>).course_id as string)
+      : null;
   if (!modCourseId) throw new CourseRepositoryError('unauthorized', 'Module not found in this workspace.');
   await requireCourseOwnedByOrg(client, organizationId, modCourseId);
 
@@ -337,6 +262,42 @@ export async function publishCourseDraft(client: CourseClient, organizationId: s
   if (error) throw new CourseRepositoryError('unavailable', 'Add at least one unit before publishing.');
 }
 
+/** Stages an author edit only; live learner content changes exclusively on publish. */
+export async function updateCourseUnitDraft(
+  client: CourseClient,
+  organizationId: string,
+  input: { unitId: string; title: string; estimatedMinutes: number; draft: UnitDraftPayload },
+): Promise<void> {
+  requireUuid(input.unitId);
+  await requireAuthor(client, organizationId);
+  const title = input.title.trim();
+  if (
+    title.length < 1 ||
+    title.length > 160 ||
+    !Number.isInteger(input.estimatedMinutes) ||
+    input.estimatedMinutes < 1 ||
+    input.estimatedMinutes > 600
+  ) {
+    throw new CourseRepositoryError('invalid_input', 'Check the lesson title and duration.');
+  }
+  const parsed = UnitDraftPayloadSchema.safeParse(input.draft);
+  if (!parsed.success) throw new CourseRepositoryError('invalid_input', 'Check the lesson blocks before saving.');
+  const { error } = await client.rpc('update_course_unit_draft', {
+    p_unit_id: input.unitId,
+    p_title: title,
+    p_draft_content: parsed.data,
+    p_estimated_minutes: input.estimatedMinutes,
+  });
+  if (error) throw new CourseRepositoryError('unavailable', 'The lesson draft could not be saved.');
+}
+
+export async function publishCourseUnit(client: CourseClient, organizationId: string, unitId: string): Promise<void> {
+  requireUuid(unitId);
+  await requireAuthor(client, organizationId);
+  const { error } = await client.rpc('publish_course_unit', { p_unit_id: unitId });
+  if (error) throw new CourseRepositoryError('unavailable', 'The lesson could not be published.');
+}
+
 export async function enrollInCourse(client: CourseClient, courseId: string): Promise<void> {
   requireUuid(courseId);
   await requireAuthenticatedUser(client);
@@ -350,8 +311,6 @@ export async function completeCourseUnit(client: CourseClient, unitId: string): 
   const { error } = await client.rpc('complete_course_unit', { p_unit_id: unitId });
   if (error) throw new CourseRepositoryError('unavailable', 'Could not record unit completion.');
 }
-
-const VISIBILITIES = new Set<CourseSummary['visibility']>(['organization', 'marketplace', 'unlisted']);
 
 export async function updateCourseDistribution(
   client: CourseClient,
@@ -372,12 +331,6 @@ export async function updateCourseDistribution(
   if (error) throw new CourseRepositoryError('unavailable', 'Course marketplace settings could not be updated.');
 }
 
-export interface CourseWorkspaceView {
-  course: CourseStructure;
-  isEnrolled: boolean;
-  completedUnitIds: string[];
-}
-
 /** Loads a course inside a workspace for either an author (drafts included) or learner (modules + completions). */
 export async function getCourseWorkspaceView(
   client: CourseClient,
@@ -393,26 +346,43 @@ export async function getCourseWorkspaceView(
 
   const { data: courseRow, error: courseErr } = await client
     .from('courses')
-    .select('id, organization_id, slug, title, description, category, status, visibility, price_cents, currency, current_revision, updated_at')
+    .select(COURSE_SELECT_COLUMNS)
     .eq('id', courseId)
+    .eq('organization_id', organizationId)
     .maybeSingle();
   if (courseErr) throw new CourseRepositoryError('unavailable', 'Course could not be loaded.');
   if (!courseRow) return null;
 
   const summary = parseCourse(courseRow);
-  const [modulesRes, unitsRes, enrollRes] = await Promise.all([
+  const [modulesRes, unitsRes, enrollRes, membershipRes] = await Promise.all([
     client.from('course_modules').select('id, title, summary, position').eq('course_id', courseId).order('position'),
-    client.from('course_units').select('id, module_id, title, kind, execution_provider, content, estimated_minutes, position')
-      .eq('course_id', courseId).order('position'),
+    client.rpc('get_course_units_for_viewer', { p_course_id: courseId }),
     client.from('course_enrollments').select('course_id').eq('course_id', courseId).eq('user_id', auth.user.id).maybeSingle(),
+    client
+      .from('organization_memberships')
+      .select('role')
+      .eq('organization_id', organizationId)
+      .eq('user_id', auth.user.id)
+      .maybeSingle(),
   ]);
 
   if (modulesRes.error) {
     throw new CourseRepositoryError('unavailable', 'Course modules could not be loaded.');
   }
 
-  // Note: unitsRes can return empty when user hasn't enrolled yet (RLS can_access_course_content gates unit rows).
-  const units = unitsRes.error ? [] : (unitsRes.data ?? []).map(parseUnit);
+  // The security-definer viewer RPC is the single course-unit read boundary. It
+  // returns draft content only to authors and strips quiz answer keys for learners.
+  if (unitsRes.error) {
+    throw new CourseRepositoryError('unavailable', 'Course units could not be loaded.');
+  }
+
+  const isAuthor = Boolean(
+    !membershipRes?.error &&
+      membershipRes?.data &&
+      AUTHOR_ROLES.has(String((membershipRes.data as Record<string, unknown>).role)),
+  );
+  const rawUnits: unknown[] = Array.isArray(unitsRes.data) ? unitsRes.data : [];
+  const units: CourseUnit[] = rawUnits.map((raw: unknown) => parseUnit(raw, { isAuthor }));
   const unitIds = units.map((u) => u.id);
 
   let completedUnitIds: string[] = [];
@@ -427,22 +397,229 @@ export async function getCourseWorkspaceView(
       : [];
   }
 
-  const unitsByModule = new Map<string, CourseUnit[]>();
-  for (const unit of units) {
-    const group = unitsByModule.get(unit.moduleId) ?? [];
-    group.push(unit);
-    unitsByModule.set(unit.moduleId, group);
-  }
-
   return {
     course: {
       ...summary,
-      modules: (modulesRes.data ?? []).map((raw) => {
-        const mod = parseModule(raw);
-        return { ...mod, units: unitsByModule.get(mod.id) ?? [] };
-      }),
+      modules: groupUnitsByModule(modulesRes.data ?? [], units),
     },
+    isAuthor,
     isEnrolled: Boolean(enrollRes.data),
     completedUnitIds,
   };
+}
+
+/** Updates course overview metadata and scoped Storage thumbnail path atomically via RPC. */
+export async function updateCourseOverview(
+  client: CourseClient,
+  organizationId: string,
+  courseId: string,
+  input: UpdateCourseOverviewInput,
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(courseId);
+  const title = input.title.trim();
+  if (title.length < 1 || title.length > 160) {
+    throw new CourseRepositoryError('invalid_input', 'Course title must be between 1 and 160 characters.');
+  }
+  if (input.description !== undefined && input.description.length > 4000) {
+    throw new CourseRepositoryError('invalid_input', 'Course description must not exceed 4000 characters.');
+  }
+
+  const clearThumbnail = Boolean(input.clearThumbnail);
+  let cleanThumbnail: string | null = null;
+  if (!clearThumbnail && input.thumbnailPath !== undefined) {
+    const trimmedThumb = input.thumbnailPath.trim();
+    if (!isValidCourseThumbnailPath(organizationId, courseId, trimmedThumb)) {
+      throw new CourseRepositoryError('invalid_input', 'Check the course thumbnail path.');
+    }
+    cleanThumbnail = trimmedThumb;
+  }
+
+  await requireCourseOwnedByOrg(client, organizationId, courseId);
+  const { error } = await client.rpc('update_course_overview', {
+    p_course_id: courseId,
+    p_title: title,
+    p_description: input.description ?? null,
+    p_thumbnail_path: cleanThumbnail,
+    p_clear_thumbnail: clearThumbnail,
+  });
+  if (error) {
+    throw new CourseRepositoryError('unavailable', 'Course overview could not be updated.');
+  }
+}
+
+/** Submits quiz and open-ended responses for server-side grading, returning per-question boolean feedback without answer keys. */
+export async function submitCourseUnit(
+  client: CourseClient,
+  unitId: string,
+  quizAnswers: Record<string, number | number[]> = {},
+  openResponses: Record<string, string> = {},
+): Promise<SubmitCourseUnitResult> {
+  requireUuid(unitId);
+  validateUnitSubmissionInput(quizAnswers, openResponses);
+
+  await requireAuthenticatedUser(client);
+  const { data, error } = await client.rpc('submit_course_unit', {
+    p_unit_id: unitId,
+    p_quiz_answers: quizAnswers,
+    p_open_responses: openResponses,
+  });
+
+  if (error) {
+    const rpcError = error as { code?: unknown; message?: unknown; details?: unknown; detail?: unknown };
+    if (rpcError.code === '22023') {
+      const rawDetail =
+        typeof rpcError.details === 'string'
+          ? rpcError.details
+          : typeof rpcError.detail === 'string'
+            ? rpcError.detail
+            : null;
+      if (rawDetail) {
+        try {
+          const parsed = JSON.parse(rawDetail) as unknown;
+          if (isPlainRecord(parsed) && 'quizzes' in parsed) {
+            const msg = typeof rpcError.message === 'string' ? rpcError.message : 'Quiz answers incorrect or incomplete.';
+            return parseSubmitFeedbackPayload(parsed, false, 0, msg);
+          }
+        } catch {
+          // Non-JSON 22023 detail falls through to invalid_input error below.
+        }
+      }
+      throw new CourseRepositoryError(
+        'invalid_input',
+        typeof rpcError.message === 'string' ? rpcError.message : 'Check your quiz answers before submitting.',
+      );
+    }
+    throw new CourseRepositoryError('unavailable', 'Could not submit lesson response.');
+  }
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!isPlainRecord(row)) {
+    throw new CourseRepositoryError('unavailable', 'Could not submit lesson response.');
+  }
+  const numericScore = typeof row.score === 'number' && Number.isFinite(row.score) ? row.score : Number(row.score ?? 100);
+  return parseSubmitFeedbackPayload(
+    row.feedback,
+    Boolean(row.passed ?? true),
+    Number.isFinite(numericScore) ? numericScore : 100,
+  );
+}
+
+export async function reorderCourseModules(
+  client: CourseClient,
+  organizationId: string,
+  courseId: string,
+  moduleIds: string[],
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(courseId);
+  requireDistinctUuidList(moduleIds, 'Module', 200);
+  await requireCourseOwnedByOrg(client, organizationId, courseId);
+  const { error } = await client.rpc('reorder_course_modules', {
+    p_course_id: courseId,
+    p_module_ids: moduleIds,
+  });
+  if (error) throw new CourseRepositoryError('unavailable', 'Could not reorder modules.');
+}
+
+export async function renameCourseModule(
+  client: CourseClient,
+  organizationId: string,
+  moduleId: string,
+  title: string,
+  summary?: string,
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(moduleId);
+  const cleanTitle = title.trim();
+  const cleanSummary = summary === undefined ? null : summary.trim();
+  if (cleanTitle.length < 1 || cleanTitle.length > 160 || (cleanSummary !== null && cleanSummary.length > 2000)) {
+    throw new CourseRepositoryError('invalid_input', 'Check the module title and summary.');
+  }
+  await requireAuthor(client, organizationId);
+  const { error } = await client.rpc('rename_course_module', {
+    p_module_id: moduleId,
+    p_title: cleanTitle,
+    p_summary: cleanSummary,
+  });
+  if (error) throw new CourseRepositoryError('unavailable', 'Could not rename module.');
+}
+
+export async function deleteCourseModule(
+  client: CourseClient,
+  organizationId: string,
+  moduleId: string,
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(moduleId);
+  await requireAuthor(client, organizationId);
+  const { error } = await client.rpc('delete_course_module', { p_module_id: moduleId });
+  if (error) throw new CourseRepositoryError('unavailable', 'Could not delete module.');
+}
+
+export async function reorderCourseUnits(
+  client: CourseClient,
+  organizationId: string,
+  moduleId: string,
+  unitIds: string[],
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(moduleId);
+  requireDistinctUuidList(unitIds, 'Unit', 500);
+  await requireAuthor(client, organizationId);
+  const { error } = await client.rpc('reorder_course_units', {
+    p_module_id: moduleId,
+    p_unit_ids: unitIds,
+  });
+  if (error) throw new CourseRepositoryError('unavailable', 'Could not reorder lessons.');
+}
+
+export async function moveCourseUnit(
+  client: CourseClient,
+  organizationId: string,
+  unitId: string,
+  targetModuleId: string,
+  targetPosition: number,
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(unitId);
+  requireUuid(targetModuleId);
+  if (!Number.isInteger(targetPosition) || targetPosition < 0 || targetPosition > 10_000) {
+    throw new CourseRepositoryError('invalid_input', 'Target position must be a non-negative integer.');
+  }
+  await requireAuthor(client, organizationId);
+  const { error } = await client.rpc('move_course_unit', {
+    p_unit_id: unitId,
+    p_target_module_id: targetModuleId,
+    p_target_position: targetPosition,
+  });
+  if (error) throw new CourseRepositoryError('unavailable', 'Could not move lesson.');
+}
+
+export async function deleteCourseUnit(
+  client: CourseClient,
+  organizationId: string,
+  unitId: string,
+): Promise<void> {
+  requireUuid(organizationId);
+  requireUuid(unitId);
+  await requireAuthor(client, organizationId);
+  const { error } = await client.rpc('delete_course_unit', { p_unit_id: unitId });
+  if (error) throw new CourseRepositoryError('unavailable', 'Could not delete lesson.');
+}
+
+/** Loads role-gated workspace dashboard metrics via security-definer RPC. */
+export async function getWorkspaceDashboardStats(
+  client: CourseClient,
+  organizationId: string,
+): Promise<WorkspaceDashboardStats> {
+  requireUuid(organizationId);
+  await requireAuthenticatedUser(client);
+  const { data, error } = await client.rpc('get_workspace_dashboard_stats', {
+    p_organization_id: organizationId,
+  });
+  if (error || !data) {
+    throw new CourseRepositoryError('unavailable', 'Workspace dashboard stats could not be loaded.');
+  }
+  return parseDashboardStats(data);
 }
