@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+**/.next
+**/dist
+**/.turbo
+.git
+test-results
+playwright-report
+*.zip
+.env
+.env.*
+!.env.example

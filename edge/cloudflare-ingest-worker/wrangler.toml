@@ -1,0 +1,13 @@
+name = "mentrily-edge-ingest"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Bind custom hostnames (Cloudflare for SaaS) & tenant slug lookups in KV:
+# [[kv_namespaces]]
+# binding = "TENANT_HOSTS_KV"
+# id = "replace-with-kv-id"
+
+[vars]
+POSTHOG_API_HOST = "https://us.i.posthog.com"
+POSTHOG_ASSETS_HOST = "https://us-assets.i.posthog.com"

@@ -1,0 +1,54 @@
+name: Mentrily CI & Depot Builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Tests & Build (Depot Runner)
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @mentrily/contracts build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: cd services/proctoring-ws && go test -race -v ./...
+
+  containers:
+    name: Build & Cache OCI Images via Depot Bake
+    needs: [verify]
+    runs-on: depot-ubuntu-24.04-4
+    if: ${{ vars.DEPOT_PROJECT_ID != '' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: depot/setup-action@v1
+      - uses: depot/bake-action@v1
+        env:
+          REGISTRY: registry.depot.dev/${{ vars.DEPOT_PROJECT_ID }}
+          TAG: ${{ github.sha }}
+        with:
+          project: ${{ vars.DEPOT_PROJECT_ID }}
+          files: docker-bake.hcl
+          save: ${{ github.ref == 'refs/heads/main' }}

@@ -1,0 +1,23 @@
+{
+  "name": "mentrily-gem",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test --concurrency=1",
+    "test:db": "bash supabase/tests/run-isolated-postgres.sh",
+    "test:go": "cd services/proctoring-ws && go test ./..."
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3",
+    "turbo": "^2.9.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

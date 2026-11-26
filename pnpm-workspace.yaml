@@ -1,0 +1,22 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "edge/*"
+allowBuilds:
+  '@scarf/scarf': false
+  core-js: false
+  esbuild: true
+minimumReleaseAgeExclude:
+  - "@ai-sdk/openai@4.0.123"
+  - "@cloudflare/workers-types@5.20261125.1"
+  - "@linear/sdk@104.0.0"
+  - "@notionhq/client@5.32.0"
+  - "@posthog/browser-common@0.14.1"
+  - "@posthog/types@1.427.2"
+  - "@scalar/client-side-rendering@0.4.24"
+  - "@scalar/helpers@0.20.0"
+  - "@scalar/nestjs-api-reference@1.2.42"
+  - "@scalar/schemas@0.20.1"
+  - "@scalar/types@0.32.1"
+  - lucide-react@1.80.0
+  - posthog-js@1.455.0
