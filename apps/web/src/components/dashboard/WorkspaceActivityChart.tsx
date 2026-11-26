@@ -257,11 +257,8 @@ export function WorkspaceActivityChart({ weekly, monthly }: WorkspaceActivityCha
                         cy={pt.y}
                         r={18}
                         fill="transparent"
-                        className="cursor-pointer outline-none"
-                        tabIndex={0}
-                        aria-label={`${pt.label}: ${pt.completions} completions, ${pt.enrollments} enrollments`}
+                        className="cursor-pointer"
                         onMouseEnter={() => setHoveredIndex(idx)}
-                        onFocus={() => setHoveredIndex(idx)}
                         onClick={() => setHoveredIndex(idx)}
                       />
                     </g>
@@ -274,8 +271,11 @@ export function WorkspaceActivityChart({ weekly, monthly }: WorkspaceActivityCha
                   <button
                     key={`${pt.label}-axis-${idx}`}
                     type="button"
+                    aria-pressed={activePoint?.index === idx}
+                    aria-label={`${pt.label}: ${pt.completions} completions, ${pt.enrollments} enrollments`}
                     onClick={() => setHoveredIndex(idx)}
-                    className={`truncate rounded px-1 py-0.5 transition ${
+                    onFocus={() => setHoveredIndex(idx)}
+                    className={`truncate rounded px-1.5 py-0.5 transition ${
                       activePoint?.index === idx ? 'bg-accent-lavender font-bold text-primary' : 'hover:text-foreground'
                     }`}
                   >
