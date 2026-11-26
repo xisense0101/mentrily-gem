@@ -172,16 +172,13 @@ export async function getCreatorCourseStructure(
 
   const [modulesResult, unitsResult] = await Promise.all([
     client.from('course_modules').select('id, title, summary, position').eq('course_id', courseId).order('position'),
-    client
-      .from('course_units')
-      .select('id, module_id, title, kind, execution_provider, status, content, draft_content, estimated_minutes, position')
-      .eq('course_id', courseId)
-      .order('position'),
+    client.rpc('get_course_units_for_viewer', { p_course_id: courseId }),
   ]);
   if (modulesResult.error || unitsResult.error) {
     throw new CourseRepositoryError('unavailable', 'Course structure could not be loaded.');
   }
-  const units = (unitsResult.data ?? []).map((raw: unknown) => parseUnit(raw, { isAuthor: true }));
+  const rawUnits: unknown[] = Array.isArray(unitsResult.data) ? unitsResult.data : [];
+  const units = rawUnits.map((raw: unknown) => parseUnit(raw, { isAuthor: true }));
   return {
     ...parseCourse(course),
     modules: groupUnitsByModule(modulesResult.data ?? [], units),

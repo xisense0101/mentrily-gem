@@ -32,6 +32,10 @@ import {
   type UpdateCourseOverviewInput,
 } from './repository';
 import {
+  isValidCourseThumbnailPath,
+  requireUuid,
+} from './repository-parsers';
+import {
   deleteCourseAssetPaths,
   hydrateBlockAssetUrls,
   signCourseThumbnailUrl,
@@ -134,6 +138,8 @@ export async function updateCourseOverviewForRequest(
   courseId: string,
   input: UpdateCourseOverviewInput,
 ) {
+  requireUuid(organizationId);
+  requireUuid(courseId);
   const supabase = await createSupabaseServerClient();
   let previousThumbnailPath: string | null = null;
   if (input.clearThumbnail || input.thumbnailPath !== undefined) {
@@ -144,7 +150,10 @@ export async function updateCourseOverviewForRequest(
       .eq('organization_id', organizationId)
       .maybeSingle();
     if (existing && typeof existing.thumbnail_path === 'string') {
-      previousThumbnailPath = existing.thumbnail_path;
+      const candidate = existing.thumbnail_path.trim();
+      if (isValidCourseThumbnailPath(organizationId, courseId, candidate)) {
+        previousThumbnailPath = candidate;
+      }
     }
   }
 

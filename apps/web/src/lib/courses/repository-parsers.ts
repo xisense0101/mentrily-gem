@@ -251,7 +251,7 @@ export function parseUnit(raw: unknown, options?: { isAuthor?: boolean }): Cours
     throw new CourseRepositoryError('unavailable', 'Course data is unavailable.');
   }
 
-  const isAuthor = options?.isAuthor ?? true;
+  const isAuthor = options?.isAuthor ?? false;
   const kind = stringField(row, 'kind');
   const rawContent = record(row.content);
   const rawDraftContent = row.draft_content;

@@ -15,13 +15,16 @@ import {
   listCreatorCourses,
   moveCourseUnit,
   publishCourseDraft,
+  publishCourseUnit,
   renameCourseModule,
   reorderCourseModules,
   reorderCourseUnits,
   submitCourseUnit,
   updateCourseDistribution,
   updateCourseOverview,
+  updateCourseUnitDraft,
 } from './repository';
+import { parseUnit } from './repository-parsers';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const COURSE_ID = '22222222-2222-4222-8222-222222222222';
@@ -121,22 +124,48 @@ describe('creator course repository', () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it('assembles ordered modules and units after scoping the course to its organization', async () => {
+  it('assembles ordered modules and units via viewer RPC after scoping the course to its organization', async () => {
     const course = query(courseRow);
     const modules = query([{ id: MODULE_ID, title: 'Module 1', summary: '', position: 0 }]);
-    const units = query([{ id: UNIT_ID, module_id: MODULE_ID, title: 'Introduction', kind: 'TEXT', execution_provider: 'none', status: 'draft', content: {}, draft_content: {}, estimated_minutes: 10, position: 0 }]);
-    const { client } = clientWith({ courses: course, course_modules: modules, course_units: units });
+    const { client, from, rpc } = clientWith({ courses: course, course_modules: modules });
+    rpc.mockResolvedValueOnce({
+      data: [
+        {
+          id: UNIT_ID,
+          module_id: MODULE_ID,
+          title: 'Introduction',
+          kind: 'TEXT',
+          execution_provider: 'none',
+          status: 'draft',
+          content: {},
+          draft_content: { blocks: [{ id: 'b-1', type: 'text', html: '<p>Draft</p>' }] },
+          estimated_minutes: 10,
+          position: 0,
+        },
+      ],
+      error: null,
+    } as never);
+
     const result = await getCreatorCourseStructure(client, ORG_ID, COURSE_ID);
     expect(course.eq).toHaveBeenCalledWith('id', COURSE_ID);
     expect(course.eq).toHaveBeenCalledWith('organization_id', ORG_ID);
-    expect(result?.modules[0]?.units[0]).toEqual(expect.objectContaining({ id: UNIT_ID, moduleId: MODULE_ID }));
+    expect(from).not.toHaveBeenCalledWith('course_units');
+    expect(rpc).toHaveBeenCalledWith('get_course_units_for_viewer', { p_course_id: COURSE_ID });
+    expect(result?.modules[0]?.units[0]).toEqual(
+      expect.objectContaining({
+        id: UNIT_ID,
+        moduleId: MODULE_ID,
+        draftBlocks: [{ id: 'b-1', type: 'text', html: '<p>Draft</p>' }],
+      }),
+    );
   });
 
   it('returns null for an absent course and never fetches its modules or units', async () => {
-    const { client, from } = clientWith({ courses: query(null) });
+    const { client, from, rpc } = clientWith({ courses: query(null) });
     expect(await getCreatorCourseStructure(client, ORG_ID, COURSE_ID)).toBeNull();
     expect(from).not.toHaveBeenCalledWith('course_modules');
     expect(from).not.toHaveBeenCalledWith('course_units');
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it('uses the viewer-safe unit RPC and scopes the course read to its workspace', async () => {
@@ -560,5 +589,137 @@ describe('creator course repository', () => {
     await expect(getWorkspaceDashboardStats(client, 'invalid-org')).rejects.toMatchObject({
       code: 'invalid_input',
     });
+  });
+
+  it('fails closed in parseUnit when options are omitted', () => {
+    const unit = parseUnit({
+      id: UNIT_ID,
+      module_id: MODULE_ID,
+      title: 'Quiz Unit',
+      kind: 'QUIZ',
+      execution_provider: 'none',
+      status: 'published',
+      content: {
+        blocks: [
+          {
+            id: 'q-1',
+            type: 'quiz',
+            question: 'Question',
+            choices: ['A', 'B'],
+            selectionMode: 'single',
+            correctIndex: 1,
+          },
+        ],
+      },
+      draft_content: {
+        blocks: [{ id: 'd-1', type: 'text', html: '<p>Secret draft</p>' }],
+      },
+      estimated_minutes: 5,
+      position: 0,
+    });
+
+    expect(unit.draftContent).toBeNull();
+    expect(unit.draftBlocks).toBeUndefined();
+    expect(unit.blocks[0]).not.toHaveProperty('correctIndex');
+    expect((unit.content.blocks as Array<Record<string, unknown>>)[0]).not.toHaveProperty('correctIndex');
+  });
+
+  it('validates and saves unit drafts via updateCourseUnitDraft and publishes via publishCourseUnit', async () => {
+    const { client, rpc } = clientWith({});
+    rpc.mockResolvedValue({ data: null, error: null });
+
+    const validDraft = {
+      blocks: [
+        { id: 'b-1', type: 'text' as const, html: '<p>Lesson body</p>' },
+        { id: 'b-2', type: 'video' as const, url: 'https://cdn.example.com/lesson.mp4', title: 'Intro' },
+      ],
+    };
+
+    await updateCourseUnitDraft(client, ORG_ID, {
+      unitId: UNIT_ID,
+      title: '  Updated Lesson  ',
+      estimatedMinutes: 20,
+      draft: validDraft,
+    });
+
+    expect(rpc).toHaveBeenCalledWith('update_course_unit_draft', {
+      p_unit_id: UNIT_ID,
+      p_title: 'Updated Lesson',
+      p_draft_content: validDraft,
+      p_estimated_minutes: 20,
+    });
+
+    await publishCourseUnit(client, ORG_ID, UNIT_ID);
+    expect(rpc).toHaveBeenCalledWith('publish_course_unit', { p_unit_id: UNIT_ID });
+
+    rpc.mockClear();
+
+    await expect(
+      updateCourseUnitDraft(client, ORG_ID, {
+        unitId: 'bad-unit-id',
+        title: 'Lesson',
+        estimatedMinutes: 10,
+        draft: validDraft,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+
+    await expect(
+      updateCourseUnitDraft(client, ORG_ID, {
+        unitId: UNIT_ID,
+        title: '   ',
+        estimatedMinutes: 10,
+        draft: validDraft,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+
+    await expect(
+      updateCourseUnitDraft(client, ORG_ID, {
+        unitId: UNIT_ID,
+        title: 'Lesson',
+        estimatedMinutes: 0,
+        draft: validDraft,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+
+    await expect(
+      updateCourseUnitDraft(client, ORG_ID, {
+        unitId: UNIT_ID,
+        title: 'Lesson',
+        estimatedMinutes: 601,
+        draft: validDraft,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+
+    await expect(
+      updateCourseUnitDraft(client, ORG_ID, {
+        unitId: UNIT_ID,
+        title: 'Lesson',
+        estimatedMinutes: 10,
+        draft: {
+          blocks: [{ id: 'b-bad', type: 'video', url: 'http://insecure.example.com/video.mp4', title: 'Bad' }],
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+
+    await expect(
+      updateCourseUnitDraft(client, ORG_ID, {
+        unitId: UNIT_ID,
+        title: 'Lesson',
+        estimatedMinutes: 10,
+        draft: {
+          blocks: Array.from({ length: 8 }, (_, idx) => ({
+            id: `b-${idx}`,
+            type: 'text' as const,
+            html: 'x'.repeat(40_000),
+          })),
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+
+    await expect(publishCourseUnit(client, ORG_ID, 'not-a-uuid')).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+
+    expect(rpc).not.toHaveBeenCalled();
   });
 });
