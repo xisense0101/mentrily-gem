@@ -90,7 +90,7 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
   ];
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
+    <div className="app-shell flex min-h-screen overflow-x-clip bg-background text-foreground">
       {mobileOpen && (
         <button
           type="button"
@@ -101,7 +101,7 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
       )}
       <aside
         id="workspace-navigation"
-        className={`fixed inset-y-0 left-0 z-40 flex h-screen w-[min(84vw,320px)] shrink-0 flex-col border-r border-border bg-surface px-4 py-5 shadow-xl transition-transform duration-200 ease-out lg:sticky lg:top-0 lg:z-auto lg:translate-x-0 lg:shadow-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-screen w-[min(84vw,320px)] shrink-0 flex-col border-r border-border/80 bg-surface/96 px-4 py-5 shadow-2xl backdrop-blur-xl transition-[width,transform,padding] duration-200 ease-out lg:sticky lg:top-0 lg:z-auto lg:translate-x-0 lg:shadow-[8px_0_30px_oklch(0.268_0.055_308_/_0.025)] ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         } ${
           collapsed ? 'lg:w-[76px] lg:px-2.5' : 'lg:w-[264px] lg:px-4'
@@ -131,53 +131,6 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
           </button>
         </div>
 
-        {/* Multi-Role URL-Sovereign Workspace Switcher */}
-        <div ref={switcherRef} className="relative mt-5">
-          <button
-            type="button"
-            onClick={() => setSwitcherOpen((o) => !o)}
-            className="flex w-full items-center justify-between rounded-xl border border-border bg-surface-muted/75 px-3 py-2.5 text-left transition hover:bg-surface-muted"
-          >
-            <div className="min-w-0">
-              {!collapsed || mobileOpen ? (
-                <>
-                  <div className="truncate text-xs font-bold text-foreground">{workspace.name}</div>
-                  <div className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-ink">
-                    {workspace.workspaceType} · {workspace.role}
-                  </div>
-                </>
-              ) : (
-                <CompassIcon weight="duotone" className="mx-auto size-5 text-primary" />
-              )}
-            </div>
-            {(!collapsed || mobileOpen) && <CaretUpDownIcon weight="bold" className="size-3.5 shrink-0 text-muted-ink" />}
-          </button>
-
-          {switcherOpen && (
-            <div className="absolute left-0 right-0 z-40 mt-1.5 rounded-xl border border-border bg-surface p-1.5 shadow-xl">
-              {availableWorkspaces.map((ws) => (
-                <button
-                  key={ws.slug}
-                  type="button"
-                  onClick={() => {
-                    setSwitcherOpen(false);
-                    setMobileOpen(false);
-                    router.push(`/w/${ws.slug}`);
-                  }}
-                  className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-surface-muted ${
-                    ws.slug === workspace.slug ? 'bg-accent-lavender font-bold text-primary' : ''
-                  }`}
-                >
-                  <span>{ws.name}</span>
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-ink">
-                    {ws.workspaceType}{ws.usedSeats === null ? '' : ` · ${ws.usedSeats}/${ws.maxSeats} seats`}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
         <nav aria-label="Workspace navigation" className="mt-5 flex flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
           {navItems.map(({ href, label, icon: Icon }) => {
             const active = pathname === href;
@@ -190,8 +143,8 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
                 title={collapsed ? label : undefined}
                 className={`flex min-h-[44px] items-center gap-3 rounded-xl px-3 text-[13.5px] transition ${
                   active
-                    ? 'bg-accent-lavender font-bold text-primary shadow-xs'
-                    : 'font-medium text-muted-ink hover:bg-surface-muted hover:text-foreground'
+                    ? 'bg-[#22192f] font-bold text-white shadow-[0_8px_18px_oklch(0.268_0.055_308_/_0.16)]'
+                    : 'font-medium text-muted-ink hover:bg-accent-lavender/55 hover:text-foreground'
                 } ${collapsed ? 'lg:justify-center lg:px-0' : ''}`}
               >
                 <Icon weight="duotone" className="size-[19px] shrink-0" />
@@ -201,7 +154,7 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
           })}
         </nav>
 
-        <div className="mb-3 flex flex-col gap-2 lg:hidden">
+        <div className="mb-3 flex flex-col gap-2 pt-3 lg:hidden">
           <Link href={workspace.isPreview ? '/sign-in' : '/account'} onClick={() => setMobileOpen(false)} className="flex min-h-[44px] items-center justify-center rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground">
             {workspace.isPreview ? 'Sign in' : 'Your spaces'}
           </Link>
@@ -213,21 +166,73 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
             </form>
           )}
         </div>
-        {workspace.isPreview && (!collapsed || mobileOpen) && (
-          <div className="mt-auto rounded-2xl border border-border bg-accent-peach/70 p-3.5 text-xs leading-relaxed">
-            <div className="flex items-center gap-2 font-bold text-foreground">
-              <CpuIcon weight="duotone" className="size-4 text-accent-warm" />
-              <span>Workspace preview</span>
+
+        {/* Multi-Role Dark #1c162b Bottom Workspace Switcher Card */}
+        <div ref={switcherRef} className="relative mt-auto pt-3">
+          {workspace.isPreview && (!collapsed || mobileOpen) && (
+            <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-border/70 bg-accent-peach/65 px-3 py-2 text-[11px] font-medium text-foreground">
+              <CpuIcon weight="duotone" className="size-4 shrink-0 text-accent-warm" />
+              <span className="truncate">Preview mode · sample data</span>
             </div>
-            <p className="mt-1 text-muted-ink">
-              Sample workspaces and service panels are here to explore. Live access depends on your account and connected services.
-            </p>
-          </div>
-        )}
+          )}
+
+          <button
+            type="button"
+            onClick={() => setSwitcherOpen((o) => !o)}
+            aria-expanded={switcherOpen}
+            aria-label={`Switch workspace (${workspace.name})`}
+            className="flex w-full items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#1c162b] px-3.5 py-3 text-left text-white shadow-[0_12px_28px_rgba(28,22,43,0.18)] transition hover:bg-[#241c38]"
+          >
+            <div className="min-w-0">
+              {!collapsed || mobileOpen ? (
+                <>
+                  <div className="flex items-center gap-1.5">
+                    <span className="size-2 shrink-0 rounded-full bg-[#a78bfa]" />
+                    <span className="truncate text-xs font-bold text-white">{workspace.name}</span>
+                  </div>
+                  <div className="mt-1 truncate text-[10px] font-bold uppercase tracking-wider text-white/65">
+                    {workspace.workspaceType} · {workspace.role}
+                  </div>
+                </>
+              ) : (
+                <CompassIcon weight="duotone" className="mx-auto size-5 text-[#c4b5fd]" />
+              )}
+            </div>
+            {(!collapsed || mobileOpen) && <CaretUpDownIcon weight="bold" className="size-3.5 shrink-0 text-white/70" />}
+          </button>
+
+          {switcherOpen && (
+            <div className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-64 overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
+              {availableWorkspaces.map((ws) => (
+                <button
+                  key={ws.slug}
+                  type="button"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setMobileOpen(false);
+                    router.push(`/w/${ws.slug}`);
+                  }}
+                  className={`flex w-full flex-col rounded-xl px-3 py-2 text-left text-xs transition hover:bg-surface-muted ${
+                    ws.slug === workspace.slug ? 'bg-[#22192f] font-bold text-white' : 'text-foreground'
+                  }`}
+                >
+                  <span className="truncate">{ws.name}</span>
+                  <span
+                    className={`text-[10px] font-semibold uppercase tracking-wide ${
+                      ws.slug === workspace.slug ? 'text-white/75' : 'text-muted-ink'
+                    }`}
+                  >
+                    {ws.workspaceType}{ws.usedSeats === null ? '' : ` · ${ws.usedSeats}/${ws.maxSeats} seats`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex min-h-16 items-center justify-between gap-3 border-b border-border bg-background/92 px-4 backdrop-blur-sm sm:px-6 lg:px-10">
+        <header className="sticky top-0 z-20 flex min-h-[72px] items-center justify-between gap-3 border-b border-border/80 bg-background/82 px-4 shadow-[0_1px_0_oklch(0.268_0.055_308_/_0.02)] backdrop-blur-xl sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
             <button type="button" onClick={() => setMobileOpen(true)} aria-controls="workspace-navigation" aria-expanded={mobileOpen} aria-label="Open navigation" data-ready={hydrated} className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-surface lg:hidden">
               <SidebarSimpleIcon weight="duotone" className="size-5" />
@@ -269,7 +274,7 @@ export function AppShell({ workspace, workspaces, children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1180px] flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">{children}</main>
+        <main className="app-content mx-auto w-full max-w-[1480px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
       </div>
 
       {commandOpen && (
