@@ -363,15 +363,17 @@ do $$ begin
   if (select kind from public.course_units where id = current_setting('test.unit_2')::uuid) <> 'QUIZ'
      or (select execution_provider from public.course_units where id = current_setting('test.unit_2')::uuid) <> 'none'
      or (select status from public.course_units where id = current_setting('test.unit_2')::uuid) <> 'draft'
-     or (select content from public.course_units where id = current_setting('test.unit_2')::uuid) <> '{}'::jsonb then
+     or (select content from public.get_course_units_for_viewer(current_setting('test.course_id')::uuid) where id = current_setting('test.unit_2')::uuid) <> '{}'::jsonb
+     or (select draft_content->'blocks'->1->>'correctIndex' from public.get_course_units_for_viewer(current_setting('test.course_id')::uuid) where id = current_setting('test.unit_2')::uuid) <> '1' then
     raise exception 'update_course_unit_draft did not stage draft cleanly or derive kind=QUIZ';
   end if;
 end $$;
 
--- Enrolled member still cannot see unit_2 before publish_course_unit
+-- Enrolled member still cannot see unit_2 before publish_course_unit (both direct table & viewer RPC)
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
 do $$ begin
-  if exists (select 1 from public.course_units where id = current_setting('test.unit_2')::uuid) then
+  if exists (select 1 from public.course_units where id = current_setting('test.unit_2')::uuid)
+     or exists (select 1 from public.get_course_units_for_viewer(current_setting('test.course_id')::uuid) where id = current_setting('test.unit_2')::uuid) then
     raise exception 'enrolled member saw staged draft before publish_course_unit';
   end if;
 end $$;
@@ -380,7 +382,7 @@ end $$;
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000002', true);
 select public.publish_course_unit(current_setting('test.unit_2')::uuid);
 
--- Author stages a newer draft edit on published unit_2; member must still read previous live content!
+-- Author stages a newer draft edit on published unit_2; member must still read previous live content sanitized!
 select public.update_course_unit_draft(
   current_setting('test.unit_2')::uuid,
   'Checkpoint Quiz 1.2 (v2 draft)',
@@ -388,11 +390,40 @@ select public.update_course_unit_draft(
   12
 );
 
--- 4. Quiz grading via submit_course_unit & complete_course_unit gating
+-- 4. Column-level isolation, sanitized learner viewer RPC, quiz grading & complete_course_unit gating
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
-do $$ begin
-  if (select content->'blocks'->0->>'html' from public.course_units where id = current_setting('test.unit_2')::uuid) <> '<p>Check your understanding</p>' then
+do $$
+declare
+  v_viewer_unit record;
+  v_detail text;
+begin
+  -- Direct select on restricted columns content / draft_content must fail with 42501
+  begin
+    execute 'select content from public.course_units limit 1';
+    raise exception 'learner unexpectedly selected restricted column content directly';
+  exception when sqlstate '42501' then null; end;
+
+  begin
+    execute 'select draft_content from public.course_units limit 1';
+    raise exception 'learner unexpectedly selected restricted column draft_content directly';
+  exception when sqlstate '42501' then null; end;
+
+  select * into v_viewer_unit
+  from public.get_course_units_for_viewer(current_setting('test.course_id')::uuid)
+  where id = current_setting('test.unit_2')::uuid;
+
+  if v_viewer_unit.content->'blocks'->0->>'html' <> '<p>Check your understanding</p>' then
     raise exception 'enrolled member saw uncommitted draft_content instead of published content';
+  end if;
+
+  if v_viewer_unit.draft_content is not null then
+    raise exception 'learner viewer RPC leaked draft_content';
+  end if;
+
+  if (v_viewer_unit.content->'blocks'->1) ? 'correctIndex'
+     or (v_viewer_unit.content->'blocks'->1) ? 'correctChoiceIndex'
+     or v_viewer_unit.content ? 'correctChoiceIndex' then
+    raise exception 'learner viewer RPC leaked quiz answer key: %', v_viewer_unit.content;
   end if;
 
   begin
@@ -410,10 +441,32 @@ do $$ begin
     raise exception 'submit_course_unit accepted non-numeric quiz answer';
   exception when sqlstate '22023' then null; end;
 
+  -- Oversized integer answer must fail cleanly with 22023 feedback JSON instead of 22003 overflow
+  begin
+    perform * from public.submit_course_unit(current_setting('test.unit_2')::uuid, '{"q1": 9999999999}'::jsonb, '{}'::jsonb);
+    raise exception 'submit_course_unit accepted oversized integer quiz answer';
+  exception when sqlstate '22023' then
+    get stacked diagnostics v_detail = pg_exception_detail;
+    if position('correctIndex' in coalesce(v_detail, '')) > 0
+       or coalesce(v_detail, '')::jsonb->'quizzes'->'q1'->>'correct' <> 'false' then
+      raise exception 'oversized quiz error detail unexpected: %', v_detail;
+    end if;
+  end;
+
   if exists (select 1 from public.unit_completions where unit_id = current_setting('test.unit_2')::uuid and user_id = '10000000-0000-4000-8000-000000000003') then
     raise exception 'failed quiz attempt unexpectedly recorded unit_completion';
   end if;
 end $$;
+
+-- Un-enrolled viewer gets 0 rows from get_course_units_for_viewer without error
+select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000004', true);
+do $$ begin
+  if exists (select 1 from public.get_course_units_for_viewer(current_setting('test.course_id')::uuid)) then
+    raise exception 'un-enrolled user unexpectedly read units via get_course_units_for_viewer';
+  end if;
+end $$;
+
+select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
 
 do $$
 declare
@@ -454,6 +507,33 @@ do $$ begin
     perform public.update_course_overview(current_setting('test.course_id')::uuid, 'Bad Thumb', null, 'courses/../etc/passwd', false);
     raise exception 'update_course_overview accepted path traversal';
   exception when sqlstate '22023' then null; end;
+
+  begin
+    perform public.update_course_overview(
+      current_setting('test.course_id')::uuid,
+      'Cross Tenant Thumb',
+      null,
+      'courses/' || current_setting('test.org_b') || '/' || current_setting('test.course_id') || '/cover.png',
+      false
+    );
+    raise exception 'update_course_overview accepted cross-tenant thumbnail path';
+  exception when sqlstate '22023' then null; end;
+
+  begin
+    perform public.update_course_overview(
+      current_setting('test.course_id')::uuid,
+      'Wrong Course Thumb',
+      null,
+      'courses/' || current_setting('test.org_a') || '/' || current_setting('test.course_2') || '/cover.png',
+      false
+    );
+    raise exception 'update_course_overview accepted other course thumbnail path';
+  exception when sqlstate '22023' then null; end;
+
+  begin
+    perform public.update_course_overview(current_setting('test.course_id')::uuid, 'Whitespace Thumb', null, '   ', false);
+    raise exception 'update_course_overview accepted whitespace thumbnail path';
+  exception when sqlstate '22023' then null; end;
 end $$;
 
 select public.update_course_overview(current_setting('test.course_id')::uuid, 'Applied Cyber Defense v2', null, null, true);
@@ -481,7 +561,10 @@ begin
      or jsonb_array_length(v_stats->'activity_series'->'weekly') <> 7
      or jsonb_array_length(v_stats->'activity_series'->'monthly') <> 6
      or jsonb_array_length(v_stats->'top_learners') <> 2
-     or (v_stats->'top_learners'->0->>'label') not like 'Learner #%' then
+     or (v_stats->'top_learners'->0->>'label') not like 'Learner #%'
+     or (v_stats->'top_learners'->0->>'label') = 'Learner #100000'
+     or (v_stats->'top_learners'->1->>'label') = 'Learner #100000'
+     or (v_stats->'top_learners'->0->>'label') = (v_stats->'top_learners'->1->>'label') then
     raise exception 'staff dashboard stats did not match org-wide expectations: %', v_stats;
   end if;
 end $$;

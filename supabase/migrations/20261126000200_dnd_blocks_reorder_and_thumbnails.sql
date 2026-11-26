@@ -47,7 +47,22 @@ update public.course_units u
 set draft_content = u.content
 where u.draft_content is null;
 
--- 3. Harden unit RLS so enrolled learners only read published units while authors read all units
+-- 3. Harden unit RLS & column privileges so learners cannot read draft_content or quiz answer keys directly
+revoke select on public.course_units from public, anon, authenticated;
+grant select (
+  id,
+  course_id,
+  module_id,
+  title,
+  kind,
+  execution_provider,
+  status,
+  estimated_minutes,
+  position,
+  created_at,
+  updated_at
+) on public.course_units to authenticated;
+
 drop policy if exists units_read on public.course_units;
 create policy units_read on public.course_units
   for select to authenticated
@@ -62,6 +77,90 @@ create policy units_read on public.course_units
       )
     )
   );
+
+create or replace function public.get_course_units_for_viewer(p_course_id uuid)
+returns table (
+  id uuid,
+  module_id uuid,
+  title text,
+  kind text,
+  execution_provider text,
+  status text,
+  content jsonb,
+  draft_content jsonb,
+  estimated_minutes integer,
+  "position" integer
+)
+language plpgsql stable security definer
+set search_path = ''
+as $$
+declare
+  v_caller uuid := auth.uid();
+  v_org_id uuid;
+  v_is_author boolean := false;
+begin
+  if v_caller is null or not private.can_access_course_content(p_course_id) then
+    return;
+  end if;
+
+  select c.organization_id into v_org_id
+  from public.courses c
+  where c.id = p_course_id;
+
+  if v_org_id is null then
+    return;
+  end if;
+
+  v_is_author := private.is_organization_author(v_org_id);
+
+  return query
+  select
+    u.id,
+    u.module_id,
+    u.title,
+    u.kind,
+    u.execution_provider,
+    u.status,
+    case
+      when v_is_author then u.content
+      when jsonb_typeof(u.content) = 'object' and jsonb_typeof(u.content->'blocks') = 'array' then
+        jsonb_set(
+          u.content - 'correctChoiceIndex',
+          '{blocks}',
+          coalesce(
+            (
+              select jsonb_agg(
+                case
+                  when jsonb_typeof(elem) = 'object' and elem->>'type' = 'quiz'
+                    then elem - 'correctIndex' - 'correctChoiceIndex'
+                  else elem
+                end
+                order by ord
+              )
+              from jsonb_array_elements(u.content->'blocks') with ordinality as t(elem, ord)
+            ),
+            '[]'::jsonb
+          ),
+          true
+        )
+      when jsonb_typeof(u.content) = 'object' then
+        u.content - 'correctChoiceIndex'
+      else
+        coalesce(u.content, '{}'::jsonb)
+    end as content,
+    case
+      when v_is_author then u.draft_content
+      else null::jsonb
+    end as draft_content,
+    u.estimated_minutes,
+    u.position
+  from public.course_units u
+  join public.course_modules m on m.id = u.module_id
+  where u.course_id = p_course_id
+    and (v_is_author or u.status = 'published')
+  order by m.position asc, u.position asc;
+end;
+$$;
 
 -- 4. Update add_course_unit so new units start as staged drafts (status = 'draft', content = '{}')
 create or replace function public.add_course_unit(
@@ -223,12 +322,11 @@ begin
     raise exception 'invalid course description' using errcode = '22023';
   end if;
 
-  if not v_clear and v_clean_thumb is not null then
-    if char_length(v_clean_thumb) > 512
-       or left(v_clean_thumb, 8) <> 'courses/'
-       or char_length(v_clean_thumb) <= 8
+  if not v_clear and p_thumbnail_path is not null then
+    if v_clean_thumb is null
+       or char_length(v_clean_thumb) > 512
        or position('..' in v_clean_thumb) > 0
-       or position('\' in v_clean_thumb) > 0 then
+       or v_clean_thumb !~ ('^courses/' || v_course.organization_id::text || '/' || p_course_id::text || '/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$') then
       raise exception 'invalid thumbnail path' using errcode = '22023';
     end if;
   end if;
@@ -472,12 +570,12 @@ begin
     loop
       v_block_id := coalesce(v_block->>'id', '');
       v_expected := case
-        when (v_block->>'correctIndex') ~ '^[0-9]+$' then (v_block->>'correctIndex')::integer
+        when (v_block->>'correctIndex') ~ '^[0-9]{1,9}$' then (v_block->>'correctIndex')::integer
         else 0
       end;
 
       v_raw_answer := v_quiz_answers ->> v_block_id;
-      if v_raw_answer is not null and v_raw_answer ~ '^[0-9]+$' then
+      if v_raw_answer is not null and v_raw_answer ~ '^[0-9]{1,9}$' then
         v_selected := v_raw_answer::integer;
       else
         v_selected := null;
@@ -1211,18 +1309,18 @@ begin
     where c.organization_id = p_organization_id
       and (v_is_staff or uc.user_id = v_caller)
     group by uc.user_id
-    order by xp desc, completed_units desc
+    order by xp desc, completed_units desc, uc.user_id asc
     limit 10
   )
   select coalesce(jsonb_agg(
     jsonb_build_object(
       'anonId', substr(replace(md5(l.user_id::text || ':' || p_organization_id::text), '-', ''), 1, 12),
-      'label', 'Learner #' || upper(substr(replace(l.user_id::text, '-', ''), 1, 6)),
+      'label', 'Learner #' || upper(substr(md5(l.user_id::text || ':' || p_organization_id::text), 1, 6)),
       'xp', l.xp,
       'completedUnits', l.completed_units,
       'avgScore', l.avg_score
     )
-    order by l.xp desc, l.completed_units desc
+    order by l.xp desc, l.completed_units desc, l.user_id asc
   ), '[]'::jsonb)
   into v_top_learners
   from learner_agg l;
@@ -1308,6 +1406,7 @@ $$;
 
 -- 12. Strict privilege grants on all new and updated RPCs
 revoke all on function
+  public.get_course_units_for_viewer(uuid),
   public.add_course_unit(uuid, text, text, text, jsonb, integer),
   public.publish_course(uuid),
   public.complete_course_unit(uuid),
@@ -1325,6 +1424,7 @@ revoke all on function
 from public, anon, authenticated;
 
 grant execute on function
+  public.get_course_units_for_viewer(uuid),
   public.add_course_unit(uuid, text, text, text, jsonb, integer),
   public.publish_course(uuid),
   public.complete_course_unit(uuid),
