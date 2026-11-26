@@ -1,0 +1,567 @@
+import { z } from 'zod';
+import type { ExecutionProviderTarget, UnitKind } from './course.js';
+
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  '0.0.0.0',
+  '127.0.0.1',
+  '169.254.169.254',
+  'metadata.google.internal',
+  '::',
+  '::1',
+  '0:0:0:0:0:0:0:0',
+  '0:0:0:0:0:0:0:1',
+]);
+
+const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal'] as const;
+
+function isPrivateIpv4(ip: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some((octet) => octet < 0 || octet > 255)) return true;
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function hasObfuscatedNumericHost(rawUrl: string): boolean {
+  const authorityMatch = /^https:\/\/([^/?#]+)/i.exec(rawUrl);
+  if (!authorityMatch) return true;
+  const withoutUserInfo = authorityMatch[1].split('@').pop() ?? '';
+  if (withoutUserInfo.startsWith('[')) return false;
+  const rawHost = withoutUserInfo.split(':')[0]?.toLowerCase().replace(/\.+$/, '') ?? '';
+  if (!rawHost) return true;
+  if (/^(?:\d+|0x[0-9a-f]+|0[0-7]+)$/i.test(rawHost)) return true;
+  const segments = rawHost.split('.');
+  return segments.some((segment) => /^(?:0x[0-9a-f]+|0[0-7]+)$/i.test(segment));
+}
+
+function isBlockedIpv6(ipv6: string): boolean {
+  if (BLOCKED_HOSTNAMES.has(ipv6)) return true;
+  if (/^f[cd][0-9a-f]{0,2}:/i.test(ipv6)) return true;
+  if (/^fe[89ab][0-9a-f]?:/i.test(ipv6)) return true;
+  if (!ipv6.startsWith('::ffff:')) return false;
+
+  const mapped = ipv6.slice('::ffff:'.length);
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(mapped)) {
+    return isPrivateIpv4(mapped);
+  }
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(mapped);
+  if (!hexMatch) return true;
+  const high = Number.parseInt(hexMatch[1], 16);
+  const low = Number.parseInt(hexMatch[2], 16);
+  const dotted = `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
+  return isPrivateIpv4(dotted);
+}
+
+/** Validates that a URL uses public HTTPS and rejects loopback, link-local, RFC1918, ULA, and obfuscated IPs. */
+export function isSafeExternalHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+    return false;
+  }
+  if (hasObfuscatedNumericHost(trimmed)) {
+    return false;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (!host || BLOCKED_HOSTNAMES.has(host)) return false;
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+  if (isPrivateIpv4(host)) return false;
+
+  if (host.startsWith('[') || host.includes(':')) {
+    const ipv6 = host.replace(/^\[|\]$/g, '');
+    if (isBlockedIpv6(ipv6)) return false;
+  }
+
+  return true;
+}
+
+export const safeExternalHttpsUrl = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(isSafeExternalHttpsUrl, 'Must be a public https:// URL');
+
+export const OptionalExternalHttpsUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => value === '' || isSafeExternalHttpsUrl(value), 'Must be empty or a public https:// URL')
+  .default('');
+
+const BlockIdSchema = z.string().trim().min(1).max(120);
+const StoragePathSchema = z.string().trim().max(512).optional();
+
+export const TextBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('text'),
+  html: z.string().max(50_000).default(''),
+});
+
+export const ImageBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('image'),
+  url: OptionalExternalHttpsUrlSchema,
+  storagePath: StoragePathSchema,
+  presetIllustration: z.string().trim().max(120).optional(),
+  alt: z.string().max(400).default(''),
+  caption: z.string().max(600).default(''),
+});
+
+export const VideoBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('video'),
+  url: OptionalExternalHttpsUrlSchema,
+  title: z.string().max(240).default(''),
+  durationMinutes: z.number().finite().min(0).max(600).optional(),
+});
+
+export const PdfBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('pdf'),
+  title: z.string().max(240).default(''),
+  url: OptionalExternalHttpsUrlSchema,
+  storagePath: StoragePathSchema,
+});
+
+export const AudioBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('audio'),
+  title: z.string().max(240).default(''),
+  url: OptionalExternalHttpsUrlSchema,
+  storagePath: StoragePathSchema,
+});
+
+export const BannerBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('banner'),
+  tone: z.enum(['lavender', 'peach', 'sage', 'dark']).default('lavender'),
+  heading: z.string().max(240).default(''),
+  body: z.string().max(4000).default(''),
+});
+
+export const ResourceBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('resource'),
+  label: z.string().max(240).default(''),
+  url: OptionalExternalHttpsUrlSchema,
+  storagePath: StoragePathSchema,
+});
+
+export const CodeBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('code'),
+  language: z.string().trim().min(1).max(40).default('python'),
+  starterCode: z.string().max(40_000).default(''),
+  expectedStdout: z.string().max(10_000).default(''),
+});
+
+export const EmbedBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('embed'),
+  title: z.string().max(240).default(''),
+  embedUrl: OptionalExternalHttpsUrlSchema,
+});
+
+export const QuizBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('quiz'),
+  question: z.string().max(1000).default(''),
+  choices: z.array(z.string().max(400)).min(2).max(10).default(['Option A', 'Option B']),
+  correctIndex: z.number().int().min(0).max(9).optional(),
+});
+
+export const OpenEndedBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('open_ended'),
+  prompt: z.string().max(2000).default(''),
+  rubric: z.string().max(2000).default(''),
+});
+
+export const CyberLabBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('cyber_lab'),
+  presetId: z.string().trim().max(120).default('cyber-network-triage'),
+  objective: z.string().max(2000).default(''),
+});
+
+export const AiLabBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('ai_lab'),
+  presetId: z.string().trim().max(120).default('ai-gpu-finetune'),
+  objective: z.string().max(2000).default(''),
+});
+
+export const NotebookBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('notebook'),
+  starterPython: z.string().max(40_000).default(''),
+  objective: z.string().max(2000).default(''),
+});
+
+export const WhiteboardBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('whiteboard'),
+  title: z.string().max(240).default('Architecture Whiteboard'),
+  scene: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const UpsellBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('upsell'),
+  targetCourseId: z.string().trim().max(120).optional(),
+  targetOrgSlug: z.string().trim().max(120).optional(),
+  headline: z.string().max(240).default(''),
+  ctaLabel: z.string().max(120).default('Explore Course'),
+});
+
+export const ReferralBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('referral'),
+  rewardText: z.string().max(600).default(''),
+  sharePrompt: z.string().max(600).default(''),
+});
+
+export const LessonBlockTypeSchema = z.enum([
+  'text',
+  'image',
+  'video',
+  'pdf',
+  'audio',
+  'banner',
+  'resource',
+  'code',
+  'embed',
+  'quiz',
+  'open_ended',
+  'cyber_lab',
+  'ai_lab',
+  'notebook',
+  'whiteboard',
+  'upsell',
+  'referral',
+]);
+export type LessonBlockType = z.infer<typeof LessonBlockTypeSchema>;
+
+export const LessonBlockSchema = z.discriminatedUnion('type', [
+  TextBlockSchema,
+  ImageBlockSchema,
+  VideoBlockSchema,
+  PdfBlockSchema,
+  AudioBlockSchema,
+  BannerBlockSchema,
+  ResourceBlockSchema,
+  CodeBlockSchema,
+  EmbedBlockSchema,
+  QuizBlockSchema,
+  OpenEndedBlockSchema,
+  CyberLabBlockSchema,
+  AiLabBlockSchema,
+  NotebookBlockSchema,
+  WhiteboardBlockSchema,
+  UpsellBlockSchema,
+  ReferralBlockSchema,
+]);
+export type LessonBlock = z.infer<typeof LessonBlockSchema>;
+
+export const UnitDraftPayloadSchema = z.object({
+  blocks: z.array(LessonBlockSchema).max(100),
+});
+export type UnitDraftPayload = z.infer<typeof UnitDraftPayloadSchema>;
+
+export type PaletteBlockCategory = 'content' | 'interactive' | 'marketing';
+
+export interface PaletteBlockCatalogEntry {
+  readonly type: LessonBlockType;
+  readonly category: PaletteBlockCategory;
+  readonly label: string;
+  readonly description: string;
+}
+
+export const PALETTE_BLOCK_CATALOG: Record<PaletteBlockCategory, readonly PaletteBlockCatalogEntry[]> = {
+  content: [
+    { type: 'text', category: 'content', label: 'Text', description: 'Rich text lesson narrative' },
+    { type: 'image', category: 'content', label: 'Image', description: 'Uploaded media or editorial SVG' },
+    { type: 'video', category: 'content', label: 'Video', description: 'Hosted video walkthrough' },
+    { type: 'pdf', category: 'content', label: 'PDF Viewer', description: 'Embedded PDF handout' },
+    { type: 'audio', category: 'content', label: 'Audio', description: 'Voiceover or briefing track' },
+    { type: 'banner', category: 'content', label: 'Banner', description: 'Highlighted callout card' },
+    { type: 'resource', category: 'content', label: 'Resource', description: 'Downloadable reference link' },
+    { type: 'code', category: 'content', label: 'Code', description: 'Runnable code exercise' },
+    { type: 'embed', category: 'content', label: 'Embed', description: 'External HTTPS iframe embed' },
+  ],
+  interactive: [
+    { type: 'quiz', category: 'interactive', label: 'Quiz', description: 'Graded multiple-choice check' },
+    { type: 'open_ended', category: 'interactive', label: 'Open-ended', description: 'Written learner reflection' },
+    { type: 'cyber_lab', category: 'interactive', label: 'Cyber Lab', description: 'Isolated security microVM' },
+    { type: 'ai_lab', category: 'interactive', label: 'AI GPU', description: 'GPU training sandbox' },
+    { type: 'notebook', category: 'interactive', label: 'Notebook', description: 'Browser Python notebook' },
+    { type: 'whiteboard', category: 'interactive', label: 'Whiteboard', description: 'Interactive diagram canvas' },
+  ],
+  marketing: [
+    { type: 'upsell', category: 'marketing', label: 'Upsell', description: 'Next-course promotion card' },
+    { type: 'referral', category: 'marketing', label: 'Referral', description: 'Learner share & reward prompt' },
+  ],
+} as const;
+
+let fallbackIdCounter = 0;
+
+function generateBlockId(): string {
+  const randomUuid = globalThis.crypto?.randomUUID?.();
+  if (randomUuid) return randomUuid;
+  fallbackIdCounter += 1;
+  return `block-${Date.now().toString(36)}-${fallbackIdCounter.toString(36)}`;
+}
+
+/** Creates a valid defaulted block for author insertion into the lesson canvas. */
+export function createDefaultBlock(type: LessonBlockType, id = generateBlockId()): LessonBlock {
+  switch (type) {
+    case 'text':
+      return { id, type: 'text', html: '<p></p>' };
+    case 'image':
+      return { id, type: 'image', url: '', alt: '', caption: '' };
+    case 'video':
+      return { id, type: 'video', url: '', title: '' };
+    case 'pdf':
+      return { id, type: 'pdf', title: '', url: '' };
+    case 'audio':
+      return { id, type: 'audio', title: '', url: '' };
+    case 'banner':
+      return { id, type: 'banner', tone: 'lavender', heading: '', body: '' };
+    case 'resource':
+      return { id, type: 'resource', label: '', url: '' };
+    case 'code':
+      return { id, type: 'code', language: 'python', starterCode: '', expectedStdout: '' };
+    case 'embed':
+      return { id, type: 'embed', title: '', embedUrl: '' };
+    case 'quiz':
+      return { id, type: 'quiz', question: '', choices: ['Option A', 'Option B'], correctIndex: 0 };
+    case 'open_ended':
+      return { id, type: 'open_ended', prompt: '', rubric: '' };
+    case 'cyber_lab':
+      return { id, type: 'cyber_lab', presetId: 'cyber-network-triage', objective: '' };
+    case 'ai_lab':
+      return { id, type: 'ai_lab', presetId: 'ai-gpu-finetune', objective: '' };
+    case 'notebook':
+      return { id, type: 'notebook', starterPython: '', objective: '' };
+    case 'whiteboard':
+      return { id, type: 'whiteboard', title: 'Architecture Whiteboard', scene: {} };
+    case 'upsell':
+      return { id, type: 'upsell', headline: '', ctaLabel: 'Explore Course' };
+    case 'referral':
+      return { id, type: 'referral', rewardText: '', sharePrompt: '' };
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeLegacyQuiz(raw: Record<string, unknown>, id: string): LessonBlock | null {
+  const question = nonEmptyString(raw.quizQuestion);
+  if (!question) return null;
+
+  const rawChoices = Array.isArray(raw.quizChoices)
+    ? raw.quizChoices.filter((choice): choice is string => typeof choice === 'string' && choice.trim().length > 0)
+    : [];
+  const choices =
+    rawChoices.length >= 2
+      ? rawChoices.slice(0, 10)
+      : [...rawChoices, 'Option A', 'Option B'].slice(0, 2);
+
+  const rawIndex = typeof raw.correctChoiceIndex === 'number' && Number.isInteger(raw.correctChoiceIndex)
+    ? raw.correctChoiceIndex
+    : 0;
+  const correctIndex = Math.max(0, Math.min(choices.length - 1, rawIndex));
+
+  return QuizBlockSchema.parse({ id, type: 'quiz', question, choices, correctIndex });
+}
+
+/** Normalizes structured `blocks` or legacy unit JSON payloads into ordered LessonBlock items. */
+export function normalizeUnitContentToBlocks(kind: UnitKind | string, rawContent: unknown): LessonBlock[] {
+  if (!rawContent || typeof rawContent !== 'object' || Array.isArray(rawContent)) {
+    return [];
+  }
+
+  const record = rawContent as Record<string, unknown>;
+  if (Array.isArray(record.blocks)) {
+    const validBlocks: LessonBlock[] = [];
+    for (const candidate of record.blocks) {
+      const parsed = LessonBlockSchema.safeParse(candidate);
+      if (parsed.success) {
+        validBlocks.push(parsed.data);
+      }
+    }
+    return validBlocks;
+  }
+
+  const normalized: LessonBlock[] = [];
+  const nextId = () => `legacy-block-${normalized.length}`;
+
+  const html = nonEmptyString(record.html);
+  const summary = nonEmptyString(record.summary);
+  if (html) {
+    normalized.push(TextBlockSchema.parse({ id: nextId(), type: 'text', html }));
+  } else if (summary) {
+    normalized.push(TextBlockSchema.parse({ id: nextId(), type: 'text', html: `<p>${escapeHtml(summary)}</p>` }));
+  }
+
+  const objective = nonEmptyString(record.objective);
+  const template = nonEmptyString(record.template);
+  const starterCode = nonEmptyString(record.starterCode);
+  let starterCodeConsumed = false;
+
+  if (objective || template) {
+    if (kind === 'CYBER_LAB') {
+      normalized.push(
+        CyberLabBlockSchema.parse({
+          id: nextId(),
+          type: 'cyber_lab',
+          presetId: template ?? 'cyber-network-triage',
+          objective: objective ?? '',
+        }),
+      );
+    } else if (kind === 'AI_LAB') {
+      normalized.push(
+        AiLabBlockSchema.parse({
+          id: nextId(),
+          type: 'ai_lab',
+          presetId: template ?? 'ai-gpu-finetune',
+          objective: objective ?? '',
+        }),
+      );
+    } else if (kind === 'NOTEBOOK') {
+      starterCodeConsumed = Boolean(starterCode);
+      normalized.push(
+        NotebookBlockSchema.parse({
+          id: nextId(),
+          type: 'notebook',
+          starterPython: starterCode ?? '',
+          objective: objective ?? '',
+        }),
+      );
+    } else if (objective && !html && !summary) {
+      normalized.push(
+        TextBlockSchema.parse({
+          id: nextId(),
+          type: 'text',
+          html: `<p>${escapeHtml(objective)}</p>`,
+        }),
+      );
+    }
+  }
+
+  const quizBlock = normalizeLegacyQuiz(record, nextId());
+  if (quizBlock) {
+    normalized.push(quizBlock);
+  }
+
+  if (starterCode && !starterCodeConsumed) {
+    const language = nonEmptyString(record.language) ?? 'python';
+    const expectedStdout = typeof record.expectedStdout === 'string' ? record.expectedStdout : '';
+    normalized.push(
+      CodeBlockSchema.parse({
+        id: nextId(),
+        type: 'code',
+        language,
+        starterCode,
+        expectedStdout,
+      }),
+    );
+  }
+
+  const legacyUrl = nonEmptyString(record.url);
+  if (kind === 'VIDEO' && legacyUrl && isSafeExternalHttpsUrl(legacyUrl)) {
+    normalized.push(VideoBlockSchema.parse({ id: nextId(), type: 'video', url: legacyUrl, title: '' }));
+  }
+
+  return normalized;
+}
+
+/** Returns a cloned block array with `correctIndex` stripped from quiz blocks for learner views. */
+export function sanitizeBlocksForLearner(blocks: readonly LessonBlock[]): LessonBlock[] {
+  return blocks.map((block) => {
+    if (block.type === 'quiz') {
+      const { correctIndex: _omitted, choices, ...rest } = block;
+      return { ...rest, choices: [...choices] };
+    }
+    return { ...block };
+  });
+}
+
+const KIND_DEFAULT_PROVIDER: Record<UnitKind, ExecutionProviderTarget> = {
+  TEXT: 'none',
+  VIDEO: 'none',
+  CODE: 'onlinecompiler',
+  NOTEBOOK: 'jupyterlite',
+  CYBER_LAB: 'e2b',
+  AI_LAB: 'modal',
+  WHITEBOARD: 'none',
+  LIVE_SESSION: 'none',
+  QUIZ: 'none',
+};
+
+const BLOCK_PRIORITY_DERIVATIONS: ReadonlyArray<{
+  readonly blockType: LessonBlockType;
+  readonly kind: UnitKind;
+  readonly executionProvider: ExecutionProviderTarget;
+}> = [
+  { blockType: 'cyber_lab', kind: 'CYBER_LAB', executionProvider: 'e2b' },
+  { blockType: 'ai_lab', kind: 'AI_LAB', executionProvider: 'modal' },
+  { blockType: 'notebook', kind: 'NOTEBOOK', executionProvider: 'jupyterlite' },
+  { blockType: 'code', kind: 'CODE', executionProvider: 'onlinecompiler' },
+  { blockType: 'whiteboard', kind: 'WHITEBOARD', executionProvider: 'none' },
+  { blockType: 'quiz', kind: 'QUIZ', executionProvider: 'none' },
+  { blockType: 'video', kind: 'VIDEO', executionProvider: 'none' },
+];
+
+/** Derives the primary unit kind and execution provider from the blocks present in a lesson. */
+export function deriveUnitKindFromBlocks(
+  blocks: readonly LessonBlock[],
+  fallbackKind: UnitKind = 'TEXT',
+): { kind: UnitKind; executionProvider: ExecutionProviderTarget } {
+  if (blocks.length === 0) {
+    return {
+      kind: fallbackKind,
+      executionProvider: KIND_DEFAULT_PROVIDER[fallbackKind],
+    };
+  }
+
+  for (const rule of BLOCK_PRIORITY_DERIVATIONS) {
+    if (blocks.some((block) => block.type === rule.blockType)) {
+      return { kind: rule.kind, executionProvider: rule.executionProvider };
+    }
+  }
+
+  if (fallbackKind === 'LIVE_SESSION') {
+    return { kind: 'LIVE_SESSION', executionProvider: 'none' };
+  }
+
+  return { kind: 'TEXT', executionProvider: 'none' };
+}

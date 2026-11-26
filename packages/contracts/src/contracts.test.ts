@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   CourseBlueprintSchema,
+  LessonBlockSchema,
+  PALETTE_BLOCK_CATALOG,
   PluginManifestSchema,
   RecordProctoringEventSchema,
   RunTestSuiteRequestSchema,
+  UnitDraftPayloadSchema,
+  createDefaultBlock,
+  deriveUnitKindFromBlocks,
+  normalizeUnitContentToBlocks,
+  safeExternalHttpsUrl,
+  sanitizeBlocksForLearner,
   selectOptimalLabRuntime,
 } from './index.js';
 
@@ -74,5 +82,175 @@ describe('@mentrily/contracts domain contracts', () => {
       testCases: [{ name: 'adds integers', stdin: '1 2', expectedStdout: '3' }],
     });
     expect(suite.suitePreset).toBe('pytest');
+  });
+
+  it('validates all 17 LessonBlock types, catalog grouping, and strict external HTTPS URLs', () => {
+    const allTypes = [
+      'text',
+      'image',
+      'video',
+      'pdf',
+      'audio',
+      'banner',
+      'resource',
+      'code',
+      'embed',
+      'quiz',
+      'open_ended',
+      'cyber_lab',
+      'ai_lab',
+      'notebook',
+      'whiteboard',
+      'upsell',
+      'referral',
+    ] as const;
+
+    for (const type of allTypes) {
+      const created = createDefaultBlock(type);
+      const parsed = LessonBlockSchema.parse(created);
+      expect(parsed.type).toBe(type);
+    }
+
+    expect(PALETTE_BLOCK_CATALOG.content.map((item) => item.type)).toEqual([
+      'text',
+      'image',
+      'video',
+      'pdf',
+      'audio',
+      'banner',
+      'resource',
+      'code',
+      'embed',
+    ]);
+    expect(PALETTE_BLOCK_CATALOG.interactive.map((item) => item.type)).toEqual([
+      'quiz',
+      'open_ended',
+      'cyber_lab',
+      'ai_lab',
+      'notebook',
+      'whiteboard',
+    ]);
+    expect(PALETTE_BLOCK_CATALOG.marketing.map((item) => item.type)).toEqual(['upsell', 'referral']);
+
+    expect(safeExternalHttpsUrl.safeParse('https://www.youtube.com/embed/dQw4w9WgXcQ').success).toBe(true);
+    expect(safeExternalHttpsUrl.safeParse('https://172.15.0.1/asset.png').success).toBe(true);
+    expect(safeExternalHttpsUrl.safeParse('https://172.32.0.1/asset.png').success).toBe(true);
+
+    const blockedUrls = [
+      '',
+      'http://127.0.0.1',
+      'javascript:alert(1)',
+      'http://example.com/video.mp4',
+      'https://localhost/admin',
+      'https://api.localhost/secret',
+      'https://printer.local/status',
+      'https://metadata.google.internal/computeMetadata',
+      'https://0.0.0.0/',
+      'https://127.0.0.1/internal',
+      'https://10.0.0.1/internal',
+      'https://192.168.1.1/router',
+      'https://172.16.0.1/vpc',
+      'https://172.31.255.255/vpc',
+      'https://169.254.169.254/latest/meta-data',
+      'https://[::1]/',
+      'https://[::]/',
+      'https://[fc00::1]/',
+      'https://[fd12:3456::1]/',
+      'https://[fe80::1]/',
+      'https://[::ffff:127.0.0.1]/',
+      'https://2130706433/',
+      'https://0x7f000001/',
+      'https://0177.0.0.1/',
+    ];
+
+    for (const badUrl of blockedUrls) {
+      expect(safeExternalHttpsUrl.safeParse(badUrl).success).toBe(false);
+    }
+
+    expect(
+      LessonBlockSchema.safeParse({
+        id: 'embed-bad-1',
+        type: 'embed',
+        title: 'Local',
+        embedUrl: 'http://127.0.0.1',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      LessonBlockSchema.safeParse({
+        id: 'embed-bad-2',
+        type: 'embed',
+        title: 'XSS',
+        embedUrl: 'javascript:alert(1)',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      LessonBlockSchema.safeParse({
+        id: 'image-empty',
+        type: 'image',
+        url: '',
+        alt: 'Fresh block',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('normalizes legacy content to ordered blocks and strips quiz correctIndex for learners immutably', () => {
+    const blocks = normalizeUnitContentToBlocks('CYBER_LAB', {
+      html: '<p>Hi</p>',
+      quizQuestion: 'Q?',
+      quizChoices: ['A', 'B'],
+      correctChoiceIndex: 0,
+      starterCode: 'print(1)',
+    });
+
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'quiz', 'code']);
+    expect(blocks[0]).toMatchObject({ type: 'text', html: '<p>Hi</p>' });
+    expect(blocks[1]).toMatchObject({
+      type: 'quiz',
+      question: 'Q?',
+      choices: ['A', 'B'],
+      correctIndex: 0,
+    });
+    expect(blocks[2]).toMatchObject({ type: 'code', starterCode: 'print(1)' });
+
+    const draft = UnitDraftPayloadSchema.parse({ blocks });
+    expect(draft.blocks).toHaveLength(3);
+
+    const sanitized = sanitizeBlocksForLearner(blocks);
+    expect(sanitized.map((b) => b.type)).toEqual(['text', 'quiz', 'code']);
+    expect(sanitized[0]).toEqual(blocks[0]);
+    expect(sanitized[2]).toEqual(blocks[2]);
+    expect(sanitized[1]).toMatchObject({ type: 'quiz', question: 'Q?', choices: ['A', 'B'] });
+    expect('correctIndex' in sanitized[1]!).toBe(false);
+    expect((blocks[1] as Extract<(typeof blocks)[number], { type: 'quiz' }>).correctIndex).toBe(0);
+    expect(LessonBlockSchema.array().safeParse(sanitized).success).toBe(true);
+  });
+
+  it('derives primary unit kind and execution provider from lesson blocks', () => {
+    expect(deriveUnitKindFromBlocks([createDefaultBlock('cyber_lab'), createDefaultBlock('quiz')], 'TEXT')).toEqual({
+      kind: 'CYBER_LAB',
+      executionProvider: 'e2b',
+    });
+    expect(deriveUnitKindFromBlocks([createDefaultBlock('ai_lab'), createDefaultBlock('code')], 'TEXT')).toEqual({
+      kind: 'AI_LAB',
+      executionProvider: 'modal',
+    });
+    expect(deriveUnitKindFromBlocks([createDefaultBlock('notebook')], 'TEXT')).toEqual({
+      kind: 'NOTEBOOK',
+      executionProvider: 'jupyterlite',
+    });
+    expect(deriveUnitKindFromBlocks([createDefaultBlock('text'), createDefaultBlock('code')], 'TEXT')).toEqual({
+      kind: 'CODE',
+      executionProvider: 'onlinecompiler',
+    });
+    expect(deriveUnitKindFromBlocks([createDefaultBlock('quiz')], 'TEXT')).toEqual({
+      kind: 'QUIZ',
+      executionProvider: 'none',
+    });
+    expect(deriveUnitKindFromBlocks([], 'CYBER_LAB')).toEqual({
+      kind: 'CYBER_LAB',
+      executionProvider: 'e2b',
+    });
   });
 });

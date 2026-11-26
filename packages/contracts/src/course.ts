@@ -35,6 +35,7 @@ export const ExecutionProviderTargetSchema = z.enum([
   'modal',
   'kata',
 ]);
+export type ExecutionProviderTarget = z.infer<typeof ExecutionProviderTargetSchema>;
 
 export const CourseBlueprintUnitSchema = z.object({
   title: z.string().trim().min(1).max(160),
