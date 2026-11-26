@@ -153,3 +153,92 @@ export function summarizeUnitBlocks(unit: Pick<CourseUnit, 'blocks' | 'draftBloc
   }
   return `${countLabel} · ${orderedLabels[0]} & ${orderedLabels[1]} +${orderedLabels.length - 2}`;
 }
+
+export type UnitDragResolution =
+  | { type: 'noop'; modules: CourseModule[] }
+  | { type: 'reorder'; moduleId: string; unitIds: string[]; modules: CourseModule[] }
+  | {
+      type: 'move';
+      unitId: string;
+      targetModuleId: string;
+      targetPosition: number;
+      modules: CourseModule[];
+    };
+
+/** Resolves final module/index after intra-module, container-drop, or round-trip cross-module unit drags. */
+export function resolveUnitDragOutcome(params: {
+  snapshot: readonly CourseModule[];
+  latest: readonly CourseModule[];
+  unitId: string;
+  sourceIndex?: number;
+  targetIsUnitSortable: boolean;
+  targetIndex?: number;
+  targetModuleId?: string;
+}): UnitDragResolution {
+  const {
+    snapshot,
+    latest,
+    unitId,
+    sourceIndex,
+    targetIsUnitSortable,
+    targetIndex,
+    targetModuleId,
+  } = params;
+  const origLoc = findUnitLocation(snapshot, unitId);
+  const currLoc = findUnitLocation(latest, unitId);
+  if (!origLoc || !currLoc) {
+    return { type: 'noop', modules: cloneModules(snapshot) };
+  }
+
+  if (origLoc.moduleId === currLoc.moduleId) {
+    const resolvedIndex =
+      targetIsUnitSortable &&
+      targetModuleId === origLoc.moduleId &&
+      typeof targetIndex === 'number'
+        ? targetIndex
+        : typeof sourceIndex === 'number' && sourceIndex !== origLoc.unitIndex
+          ? sourceIndex
+          : currLoc.unitIndex;
+
+    const targetMod = snapshot.find((m) => m.id === origLoc.moduleId);
+    const clampedIndex = targetMod
+      ? Math.max(0, Math.min(targetMod.units.length - 1, resolvedIndex))
+      : origLoc.unitIndex;
+
+    if (clampedIndex === origLoc.unitIndex) {
+      return { type: 'noop', modules: cloneModules(snapshot) };
+    }
+
+    const nextModules = reorderUnitsInModule(
+      snapshot,
+      origLoc.moduleId,
+      origLoc.unitIndex,
+      clampedIndex,
+    );
+    const unitIds = nextModules.find((m) => m.id === origLoc.moduleId)?.units.map((u) => u.id) ?? [];
+    return {
+      type: 'reorder',
+      moduleId: origLoc.moduleId,
+      unitIds,
+      modules: nextModules,
+    };
+  }
+
+  const targetPos =
+    targetIsUnitSortable &&
+    targetModuleId === currLoc.moduleId &&
+    typeof targetIndex === 'number'
+      ? targetIndex
+      : currLoc.unitIndex;
+
+  const movedModules = moveUnitAcrossModules(latest, unitId, currLoc.moduleId, targetPos);
+  const finalIndex = findUnitLocation(movedModules, unitId)?.unitIndex ?? currLoc.unitIndex;
+
+  return {
+    type: 'move',
+    unitId,
+    targetModuleId: currLoc.moduleId,
+    targetPosition: finalIndex,
+    modules: movedModules,
+  };
+}

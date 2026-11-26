@@ -5,6 +5,7 @@ import type { LessonBlock } from '@mentrily/contracts';
 const COURSE_ASSETS_BUCKET = 'mentrily-assets';
 const SIGNED_URL_TTL_SECONDS = 3600;
 const MAX_COURSE_ASSET_PATH_LENGTH = 512;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COURSE_ASSET_PATH_PATTERN =
   /^(?:courses\/)?[0-9a-f-]{36}\/[0-9a-f-]{36}\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/i;
 const ASSET_BLOCK_TYPES = new Set<LessonBlock['type']>(['image', 'video', 'pdf', 'audio', 'resource']);
@@ -148,6 +149,77 @@ export async function hydrateBlockAssetUrls(
   });
 }
 
+function mapPublicMarketplaceCourseRow(
+  raw: unknown,
+  signedThumbnails: Record<string, string>,
+): PublicMarketplaceCourse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const id = typeof row.id === 'string' ? row.id : null;
+  const slug = typeof row.slug === 'string' ? row.slug : null;
+  const title = typeof row.title === 'string' ? row.title : null;
+  if (!id || !slug || !title) return null;
+
+  const category = typeof row.category === 'string' ? row.category : 'general';
+  const priceCents =
+    typeof row.price_cents === 'number' && Number.isFinite(row.price_cents) ? row.price_cents : 0;
+  const thumbnailPath = isValidCourseAssetPath(row.thumbnail_path)
+    ? row.thumbnail_path.trim()
+    : undefined;
+  const thumbnailUrl = thumbnailPath ? signedThumbnails[thumbnailPath] : undefined;
+  const org =
+    row.organizations && !Array.isArray(row.organizations) && typeof row.organizations === 'object'
+      ? (row.organizations as Record<string, unknown>)
+      : null;
+  const organizationName =
+    org && typeof org.name === 'string' ? org.name : 'Published Creator Workspace';
+  const organizationSlug = org && typeof org.slug === 'string' ? org.slug : 'creator';
+
+  return {
+    id,
+    slug,
+    title,
+    category,
+    priceCents,
+    ...(thumbnailPath ? { thumbnailPath } : {}),
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    organizationName,
+    organizationSlug,
+  };
+}
+
+/** Narrow server-side lookup for a single public `published` + `marketplace` course by ID. */
+export async function loadPublicMarketplaceCourseById(
+  courseId: string,
+): Promise<PublicMarketplaceCourse | null> {
+  if (!UUID_PATTERN.test(courseId)) return null;
+  const serviceClient = createServiceRoleClient();
+  if (!serviceClient) return null;
+
+  try {
+    const { data, error } = await serviceClient
+      .from('courses')
+      .select('id, slug, title, category, price_cents, thumbnail_path, organizations!inner(name, slug)')
+      .eq('id', courseId)
+      .eq('status', 'published')
+      .eq('visibility', 'marketplace')
+      .maybeSingle();
+
+    if (error || !data || typeof data !== 'object') {
+      return null;
+    }
+
+    const rawThumb = (data as Record<string, unknown>).thumbnail_path;
+    const signedThumbnails = isValidCourseAssetPath(rawThumb)
+      ? await signCourseThumbnailUrls([rawThumb], serviceClient)
+      : {};
+
+    return mapPublicMarketplaceCourseRow(data, signedThumbnails);
+  } catch {
+    return null;
+  }
+}
+
 /** Narrow server-side lookup for public `published` + `marketplace` courses and their signed thumbnails. */
 export async function loadPublicMarketplaceCourses(limit = 12): Promise<PublicMarketplaceCourse[]> {
   const serviceClient = createServiceRoleClient();
@@ -176,35 +248,8 @@ export async function loadPublicMarketplaceCourses(limit = 12): Promise<PublicMa
     const items: PublicMarketplaceCourse[] = [];
 
     for (const raw of data) {
-      if (!raw || typeof raw !== 'object') continue;
-      const row = raw as Record<string, unknown>;
-      const id = typeof row.id === 'string' ? row.id : null;
-      const slug = typeof row.slug === 'string' ? row.slug : null;
-      const title = typeof row.title === 'string' ? row.title : null;
-      if (!id || !slug || !title) continue;
-
-      const category = typeof row.category === 'string' ? row.category : 'general';
-      const priceCents = typeof row.price_cents === 'number' && Number.isFinite(row.price_cents) ? row.price_cents : 0;
-      const thumbnailPath = isValidCourseAssetPath(row.thumbnail_path) ? row.thumbnail_path.trim() : undefined;
-      const thumbnailUrl = thumbnailPath ? signedThumbnails[thumbnailPath] : undefined;
-      const org =
-        row.organizations && !Array.isArray(row.organizations) && typeof row.organizations === 'object'
-          ? (row.organizations as Record<string, unknown>)
-          : null;
-      const organizationName = org && typeof org.name === 'string' ? org.name : 'Published Creator Workspace';
-      const organizationSlug = org && typeof org.slug === 'string' ? org.slug : 'creator';
-
-      items.push({
-        id,
-        slug,
-        title,
-        category,
-        priceCents,
-        ...(thumbnailPath ? { thumbnailPath } : {}),
-        ...(thumbnailUrl ? { thumbnailUrl } : {}),
-        organizationName,
-        organizationSlug,
-      });
+      const mapped = mapPublicMarketplaceCourseRow(raw, signedThumbnails);
+      if (mapped) items.push(mapped);
     }
 
     return items;

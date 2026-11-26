@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from '@dnd-kit/react';
-import { isSortableOperation } from '@dnd-kit/react/sortable';
+import { isSortable } from '@dnd-kit/react/sortable';
 import type { CourseModule, CourseStructure, CourseSummary } from '@/lib/courses/repository';
 import { DotsSixVerticalIcon } from '@phosphor-icons/react/dist/ssr/DotsSixVertical';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/ssr/GitBranch';
@@ -25,7 +25,7 @@ import {
   findUnitLocation,
   moveUnitAcrossModules,
   reorderModuleList,
-  reorderUnitsInModule,
+  resolveUnitDragOutcome,
 } from './curriculum-dnd';
 import { useCurriculumMutations } from './useCurriculumMutations';
 
@@ -254,15 +254,22 @@ export function CurriculumOverviewEditor({
                       }
 
                       const { source, target } = event.operation;
-                      if (!source) return;
+                      if (!source) {
+                        commitModules(snapshot);
+                        return;
+                      }
                       const sourceData = source.data as
                         | { entity?: 'module' | 'unit'; unitId?: string }
                         | undefined;
 
                       if (sourceData?.entity === 'module') {
-                        if (!isSortableOperation(event.operation)) return;
-                        const fromIdx = event.operation.source?.initialIndex;
-                        const toIdx = event.operation.target?.index;
+                        if (!isSortable(source)) {
+                          commitModules(snapshot);
+                          return;
+                        }
+                        const fromIdx = source.initialIndex;
+                        const toIdx =
+                          target && isSortable(target) ? target.index : source.index;
                         if (typeof fromIdx === 'number' && typeof toIdx === 'number' && fromIdx !== toIdx) {
                           const reordered = reorderModuleList(snapshot, fromIdx, toIdx);
                           commitModules(reordered);
@@ -279,72 +286,55 @@ export function CurriculumOverviewEditor({
                               router.refresh();
                             }
                           }
+                        } else {
+                          commitModules(snapshot);
                         }
                         return;
                       }
 
                       if (sourceData?.entity === 'unit' && sourceData.unitId) {
-                        const unitId = sourceData.unitId;
-                        const latest = modulesRef.current;
-                        const origLoc = findUnitLocation(snapshot, unitId);
-                        const currLoc = findUnitLocation(latest, unitId);
-                        if (!origLoc || !currLoc) return;
+                        const targetData = target?.data as
+                          | { entity?: string; moduleId?: string }
+                          | undefined;
+                        const targetIsUnitSortable = Boolean(
+                          target && isSortable(target) && targetData?.entity === 'unit',
+                        );
+                        const outcome = resolveUnitDragOutcome({
+                          snapshot,
+                          latest: modulesRef.current,
+                          unitId: sourceData.unitId,
+                          sourceIndex: isSortable(source) ? source.index : undefined,
+                          targetIsUnitSortable,
+                          targetIndex:
+                            targetIsUnitSortable && target && isSortable(target)
+                              ? target.index
+                              : undefined,
+                          targetModuleId: targetData?.moduleId,
+                        });
 
-                        if (origLoc.moduleId === currLoc.moduleId) {
-                          if (!isSortableOperation(event.operation)) return;
-                          const fromIdx = event.operation.source?.initialIndex;
-                          const toIdx = event.operation.target?.index;
-                          if (typeof fromIdx === 'number' && typeof toIdx === 'number' && fromIdx !== toIdx) {
-                            const nextModules = reorderUnitsInModule(snapshot, origLoc.moduleId, fromIdx, toIdx);
-                            commitModules(nextModules);
-                            if (!localPreview) {
-                              const unitIds =
-                                nextModules.find((m) => m.id === origLoc.moduleId)?.units.map((u) => u.id) ??
-                                [];
-                              const res = await reorderUnitsAction({
-                                workspaceSlug,
-                                courseId: course.id,
-                                moduleId: origLoc.moduleId,
-                                unitIds,
-                              });
-                              if (res.error) {
-                                commitModules(snapshot);
-                                toast.error(res.error);
-                              } else {
-                                router.refresh();
-                              }
-                            }
-                          }
+                        if (outcome.type === 'noop') {
+                          commitModules(outcome.modules);
                           return;
                         }
 
-                        const targetData = target?.data as { entity?: string; moduleId?: string } | undefined;
-                        const targetPos =
-                          targetData?.entity === 'unit' &&
-                          targetData.moduleId === currLoc.moduleId &&
-                          isSortableOperation(event.operation) &&
-                          typeof event.operation.target?.index === 'number'
-                            ? event.operation.target.index
-                            : currLoc.unitIndex;
-
-                        const movedModules = moveUnitAcrossModules(
-                          latest,
-                          unitId,
-                          currLoc.moduleId,
-                          targetPos,
-                        );
-                        commitModules(movedModules);
+                        commitModules(outcome.modules);
 
                         if (!localPreview) {
-                          const finalIndex =
-                            findUnitLocation(movedModules, unitId)?.unitIndex ?? currLoc.unitIndex;
-                          const res = await moveUnitAction({
-                            workspaceSlug,
-                            courseId: course.id,
-                            unitId,
-                            targetModuleId: currLoc.moduleId,
-                            targetPosition: finalIndex,
-                          });
+                          const res =
+                            outcome.type === 'reorder'
+                              ? await reorderUnitsAction({
+                                  workspaceSlug,
+                                  courseId: course.id,
+                                  moduleId: outcome.moduleId,
+                                  unitIds: outcome.unitIds,
+                                })
+                              : await moveUnitAction({
+                                  workspaceSlug,
+                                  courseId: course.id,
+                                  unitId: outcome.unitId,
+                                  targetModuleId: outcome.targetModuleId,
+                                  targetPosition: outcome.targetPosition,
+                                });
                           if (res.error) {
                             commitModules(snapshot);
                             toast.error(res.error);
@@ -352,7 +342,10 @@ export function CurriculumOverviewEditor({
                             router.refresh();
                           }
                         }
+                        return;
                       }
+
+                      commitModules(snapshot);
                     }}
                   >
                     <ol className="space-y-4">

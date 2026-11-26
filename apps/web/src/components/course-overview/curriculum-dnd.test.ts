@@ -4,6 +4,7 @@ import {
   moveUnitAcrossModules,
   reorderModuleList,
   reorderUnitsInModule,
+  resolveUnitDragOutcome,
   summarizeUnitBlocks,
 } from './curriculum-dnd';
 
@@ -85,5 +86,69 @@ describe('curriculum DnD helpers', () => {
         ],
       }),
     ).toBe('3 blocks · Code & Quiz +1');
+  });
+
+  it('resolves same-module container drops and round-trip A->B->A unit drags accurately', () => {
+    const snapshot = makeSampleModules();
+
+    // Case 1: dropped over module-container after optimistic sort updated sourceIndex
+    const containerReorder = resolveUnitDragOutcome({
+      snapshot,
+      latest: snapshot,
+      unitId: 'u1',
+      sourceIndex: 1,
+      targetIsUnitSortable: false,
+      targetModuleId: 'm1',
+    });
+    expect(containerReorder).toMatchObject({
+      type: 'reorder',
+      moduleId: 'm1',
+      unitIds: ['u2', 'u1'],
+    });
+
+    // Case 2: dragged A -> B -> back to A (at index 1 in latest) over module-container
+    const roundTripLatest = reorderUnitsInModule(snapshot, 'm1', 0, 1);
+    const roundTripOutcome = resolveUnitDragOutcome({
+      snapshot,
+      latest: roundTripLatest,
+      unitId: 'u1',
+      sourceIndex: 0,
+      targetIsUnitSortable: false,
+      targetModuleId: 'm1',
+    });
+    expect(roundTripOutcome).toMatchObject({
+      type: 'reorder',
+      moduleId: 'm1',
+      unitIds: ['u2', 'u1'],
+    });
+
+    // Case 3: round-trip returning to original index -> noop restores snapshot
+    const noopOutcome = resolveUnitDragOutcome({
+      snapshot,
+      latest: snapshot,
+      unitId: 'u1',
+      sourceIndex: 0,
+      targetIsUnitSortable: false,
+      targetModuleId: 'm1',
+    });
+    expect(noopOutcome.type).toBe('noop');
+    expect(noopOutcome.modules[0]?.units.map((u) => u.id)).toEqual(['u1', 'u2']);
+
+    // Case 4: cross-module move A -> B
+    const movedLatest = moveUnitAcrossModules(snapshot, 'u1', 'm2', 1);
+    const moveOutcome = resolveUnitDragOutcome({
+      snapshot,
+      latest: movedLatest,
+      unitId: 'u1',
+      sourceIndex: 1,
+      targetIsUnitSortable: false,
+      targetModuleId: 'm2',
+    });
+    expect(moveOutcome).toMatchObject({
+      type: 'move',
+      unitId: 'u1',
+      targetModuleId: 'm2',
+      targetPosition: 1,
+    });
   });
 });

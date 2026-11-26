@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { BookOpenTextIcon } from '@phosphor-icons/react/dist/ssr/BookOpenText';
@@ -58,7 +58,7 @@ export function CourseStudioPlayer({
     isAuthor && initialCourse.status === 'draft' ? 'studio' : 'player',
   );
   const [busy, setBusy] = useState(false);
-  const previewHydratedRef = useRef(false);
+  const [previewHydrated, setPreviewHydrated] = useState(false);
 
   useEffect(() => {
     if (!localPreview) {
@@ -71,7 +71,10 @@ export function CourseStudioPlayer({
   }, [initialCompletedUnitIds]);
 
   useEffect(() => {
-    if (!localPreview) return;
+    if (!localPreview) {
+      setPreviewHydrated(false);
+      return;
+    }
     const key = `${PREVIEW_STORAGE_PREFIX}${initialCourse.id}`;
     try {
       const raw = window.localStorage.getItem(key);
@@ -90,19 +93,19 @@ export function CourseStudioPlayer({
     } catch {
       // Ignore malformed localStorage preview drafts
     } finally {
-      previewHydratedRef.current = true;
+      setPreviewHydrated(true);
     }
   }, [initialCourse.id, localPreview]);
 
   useEffect(() => {
-    if (!localPreview || !previewHydratedRef.current) return;
+    if (!localPreview || !previewHydrated) return;
     const key = `${PREVIEW_STORAGE_PREFIX}${initialCourse.id}`;
     try {
       window.localStorage.setItem(key, JSON.stringify({ course, completedUnitIds }));
     } catch {
       // Ignore storage quota errors cleanly
     }
-  }, [course, completedUnitIds, initialCourse.id, localPreview]);
+  }, [course, completedUnitIds, initialCourse.id, localPreview, previewHydrated]);
 
   const learnerSections = useMemo<CoursePreviewSection[]>(
     () =>

@@ -8,7 +8,7 @@ import { EditorialIllustration } from '@/components/illustrations/EditorialIllus
 import { AppShell } from '@/components/shell/AppShell';
 import type { CourseStructure } from '@/lib/courses/repository';
 import { getCourseWorkspaceViewForRequest } from '@/lib/courses/server';
-import { loadPublicMarketplaceCourses } from '@/lib/courses/storage-urls.server';
+import { loadPublicMarketplaceCourseById } from '@/lib/courses/storage-urls.server';
 import { createSupabaseServerClient, getSupabaseConfig } from '@/lib/supabase/server';
 import { DEFAULT_WORKSPACES, resolveWorkspaceContext, type WorkspaceNavContext } from '@/lib/workspace-context';
 import { canAccessWorkspaceArea, findAccessibleWorkspace } from '@/lib/workspace-directory';
@@ -119,11 +119,8 @@ export default async function WorkspaceCourseDetailPage({
   if (!UUID_RE.test(courseId)) notFound();
 
   if (directory.mode !== 'live') {
-    const publicCourses = await loadPublicMarketplaceCourses(50);
-    const matched = publicCourses.find(
-      (item) => item.id === courseId && item.organizationSlug === slug,
-    );
-    if (!matched) notFound();
+    const matched = await loadPublicMarketplaceCourseById(courseId);
+    if (!matched || matched.organizationSlug !== slug) notFound();
 
     const guestWorkspace: WorkspaceNavContext = {
       slug: matched.organizationSlug,
@@ -189,8 +186,7 @@ export default async function WorkspaceCourseDetailPage({
 
     if (!courseRow?.organization_id) notFound();
 
-    const publicCatalog = await loadPublicMarketplaceCourses(50);
-    const matchedOrg = publicCatalog.find((c) => c.id === courseId);
+    const matchedOrg = await loadPublicMarketplaceCourseById(courseId);
 
     workspace = {
       organizationId: String(courseRow.organization_id),
