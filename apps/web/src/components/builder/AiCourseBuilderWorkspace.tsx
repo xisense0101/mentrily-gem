@@ -7,7 +7,11 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { ReactFlow, Background, Controls, type Edge, type Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { type CourseBlueprint, type LessonContentDraft } from '@mentrily/contracts';
+import {
+  CourseCategorySchema,
+  type CourseBlueprint,
+  type LessonContentDraft,
+} from '@mentrily/contracts';
 import { CloudArrowUpIcon } from '@phosphor-icons/react/dist/ssr/CloudArrowUp';
 import { DotsSixVerticalIcon } from '@phosphor-icons/react/dist/ssr/DotsSixVertical';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/ssr/GitBranch';
@@ -15,15 +19,67 @@ import { LockKeyIcon } from '@phosphor-icons/react/dist/ssr/LockKey';
 import { LockKeyOpenIcon } from '@phosphor-icons/react/dist/ssr/LockKeyOpen';
 import { SparkleIcon } from '@phosphor-icons/react/dist/ssr/Sparkle';
 import { TreeStructureIcon } from '@phosphor-icons/react/dist/ssr/TreeStructure';
+import { WarningCircleIcon } from '@phosphor-icons/react/dist/ssr/WarningCircle';
 import { AppIcon } from '@/components/icons/AppIcon';
 import { saveAiBlueprintAction } from '@/app/w/[slug]/builder/actions';
 import { authorizedApiFetch } from '@/lib/supabase/browser';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
-const DRAFT_STORAGE_KEY = 'mentrily_builder_draft_v1';
+const DRAFT_STORAGE_PREFIX = 'mentrily_builder_draft_v2';
+const DEFAULT_TOPIC = 'Zero-Trust Cloud Security';
+const DEFAULT_CATEGORY: CourseCategory = 'cybersecurity';
+const DEFAULT_STYLE: PedagogicalStyle = 'deep_bootcamp';
+const DEFAULT_MODULE_COUNT = 3;
+const DEFAULT_TARGET_AUDIENCE = 'Practitioners';
 
+type CourseCategory = CourseBlueprint['category'];
+type PedagogicalStyle = CourseBlueprint['pedagogicalStyle'];
 type BlueprintModule = CourseBlueprint['modules'][number] & { id: string; locked?: boolean };
+
+const CATEGORY_OPTIONS: ReadonlyArray<{ value: CourseCategory; label: string }> = [
+  { value: 'cybersecurity', label: 'Cybersecurity (E2B / Kata)' },
+  { value: 'ai_ml', label: 'AI & ML (JupyterLite / Modal GPU)' },
+  { value: 'software', label: 'Software Engineering (OnlineCompiler / WebContainer)' },
+  { value: 'data_science', label: 'Data Science (JupyterLite / Python)' },
+  { value: 'cloud_devops', label: 'Cloud & DevOps (E2B / Container)' },
+  { value: 'general', label: 'General Curriculum' },
+];
+
+const VALID_STYLES = new Set<PedagogicalStyle>(['deep_bootcamp', 'micro_learning', 'socratic_workshop']);
+
+function getDraftStorageKey(workspaceSlug?: string): string {
+  return `${DRAFT_STORAGE_PREFIX}:${workspaceSlug?.trim() || 'default'}`;
+}
+
+async function extractApiErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as {
+      message?: string | string[];
+      error?: string;
+      issues?: Array<{ path?: string; message?: string }>;
+    };
+    const issueText = Array.isArray(body.issues)
+      ? body.issues
+          .map((i) => [i.path, i.message].filter(Boolean).join(': '))
+          .filter(Boolean)
+          .join('; ')
+      : '';
+    if (issueText) return `${fallback} (${issueText})`;
+    if (Array.isArray(body.message) && body.message.length > 0) {
+      return `${fallback} (${body.message.join('; ')})`;
+    }
+    if (typeof body.message === 'string' && body.message.trim()) {
+      return body.message;
+    }
+    if (typeof body.error === 'string' && body.error.trim()) {
+      return body.error;
+    }
+  } catch {
+    // Ignore non-JSON error responses
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
 
 function buildDefaultNotesHtml(mod: BlueprintModule): string {
   const unitList = mod.units.map((u) => `<li><strong>${u.kind}</strong>: ${u.title} (${u.estimatedMinutes}m)</li>`).join('');
@@ -124,15 +180,20 @@ function SortableModuleRow({
 
 export function AiCourseBuilderWorkspace({
   workspaceSlug,
+  organizationId,
   isLiveWorkspace = false,
 }: {
   workspaceSlug?: string;
+  organizationId?: string;
   isLiveWorkspace?: boolean;
 }) {
   const router = useRouter();
-  const [topic, setTopic] = useState('Zero-Trust Cloud Security');
-  const [category, setCategory] = useState<'cybersecurity' | 'ai_ml' | 'software'>('cybersecurity');
-  const [style, setStyle] = useState<'deep_bootcamp' | 'micro_learning' | 'socratic_workshop'>('deep_bootcamp');
+  const draftStorageKey = getDraftStorageKey(workspaceSlug);
+  const [topic, setTopic] = useState(DEFAULT_TOPIC);
+  const [category, setCategory] = useState<CourseCategory>(DEFAULT_CATEGORY);
+  const [style, setStyle] = useState<PedagogicalStyle>(DEFAULT_STYLE);
+  const [moduleCount, setModuleCount] = useState(DEFAULT_MODULE_COUNT);
+  const [targetAudience, setTargetAudience] = useState(DEFAULT_TARGET_AUDIENCE);
   const [modules, setModules] = useState<BlueprintModule[]>(INITIAL_MODULES);
   const [selectedId, setSelectedId] = useState(INITIAL_MODULES[0]!.id);
   const [notesById, setNotesById] = useState<Record<string, string>>(() =>
@@ -141,8 +202,10 @@ export function AiCourseBuilderWorkspace({
   const [viewMode, setViewMode] = useState<'outline' | 'mindmap'>('outline');
   const [lessonById, setLessonById] = useState<Record<string, LessonContentDraft>>({});
   const [selectedQuizChoice, setSelectedQuizChoice] = useState<Record<string, number>>({});
+  const [generatingOutline, setGeneratingOutline] = useState(false);
   const [synthesizing, setSynthesizing] = useState(false);
   const [savingBlueprint, setSavingBlueprint] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
@@ -151,13 +214,35 @@ export function AiCourseBuilderWorkspace({
   // Restore draft strictly post-mount to guarantee SSR and initial hydration HTML match cleanly.
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+      const raw = window.localStorage.getItem(draftStorageKey);
       if (raw) {
         const saved = JSON.parse(raw) as {
+          topic?: unknown;
+          category?: unknown;
+          style?: unknown;
+          moduleCount?: unknown;
+          targetAudience?: unknown;
           modules?: BlueprintModule[];
           notesById?: Record<string, string>;
           lessonById?: Record<string, LessonContentDraft>;
         };
+        if (typeof saved.topic === 'string' && saved.topic.trim()) setTopic(saved.topic);
+        const parsedCat = CourseCategorySchema.safeParse(saved.category);
+        if (parsedCat.success) setCategory(parsedCat.data);
+        if (typeof saved.style === 'string' && VALID_STYLES.has(saved.style as PedagogicalStyle)) {
+          setStyle(saved.style as PedagogicalStyle);
+        }
+        if (
+          typeof saved.moduleCount === 'number' &&
+          Number.isInteger(saved.moduleCount) &&
+          saved.moduleCount >= 2 &&
+          saved.moduleCount <= 6
+        ) {
+          setModuleCount(saved.moduleCount);
+        }
+        if (typeof saved.targetAudience === 'string' && saved.targetAudience.trim()) {
+          setTargetAudience(saved.targetAudience);
+        }
         if (Array.isArray(saved.modules) && saved.modules.length > 0) {
           setModules(saved.modules);
           setSelectedId(saved.modules[0]!.id);
@@ -170,16 +255,28 @@ export function AiCourseBuilderWorkspace({
     } finally {
       hydratedRef.current = true;
     }
-  }, []);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     if (!hydratedRef.current) return;
     try {
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ modules, notesById, lessonById }));
+      window.localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          topic,
+          category,
+          style,
+          moduleCount,
+          targetAudience,
+          modules,
+          notesById,
+          lessonById,
+        }),
+      );
     } catch {
       // Ignore storage quota limits cleanly
     }
-  }, [modules, notesById, lessonById]);
+  }, [draftStorageKey, topic, category, style, moduleCount, targetAudience, modules, notesById, lessonById]);
 
   // Critical Next 16 + TipTap v3 rule: immediatelyRender: false avoids SSR hydration mismatch.
   const editor = useEditor({
@@ -204,18 +301,23 @@ export function AiCourseBuilderWorkspace({
   }, [editor, modules, notesById, selectedId]);
 
   const generateOutline = async () => {
+    setApiError(null);
+    setGeneratingOutline(true);
     try {
       const res = await authorizedApiFetch('/v1/ai/course-blueprint', {
         method: 'POST',
         body: JSON.stringify({
+          ...(organizationId ? { organizationId } : {}),
           topic,
           category,
           pedagogicalStyle: style,
-          targetAudience: 'Practitioners',
-          moduleCount: 3,
+          targetAudience,
+          moduleCount,
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, 'Could not generate course outline'));
+      }
       const data = (await res.json()) as { engine: string; blueprint: CourseBlueprint };
       startTransition(() => {
         const nextMods = data.blueprint.modules.map((m, idx) => ({
@@ -227,68 +329,43 @@ export function AiCourseBuilderWorkspace({
         if (nextMods[0]) setSelectedId(nextMods[0].id);
       });
       toast.success(`Paused outline generated via ${data.engine}. Review & lock modules before building lessons.`);
-    } catch {
-      startTransition(() => {
-        const fallbackId = `local-${Date.now()}`;
-        setModules((prev) => [
-          ...prev.filter((m) => m.locked),
-          {
-            id: fallbackId,
-            title: `Module: ${topic} Core Lab`,
-            summary: 'Offline structured outline generated cleanly while API is stopped.',
-            units: [
-              {
-                title: `${topic} Concept Board`,
-                kind: category === 'ai_ml' ? 'AI_LAB' : 'CYBER_LAB',
-                objective: 'Hands-on mastery milestone.',
-                estimatedMinutes: 20,
-                recommendedRuntime: category === 'ai_ml' ? 'modal' : 'e2b',
-              },
-            ],
-          },
-        ]);
-        setSelectedId(fallbackId);
-      });
-      toast.info('Generated local structured draft (start apps/api on :4000 to invoke Vercel AI SDK v7 endpoint).');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to reach AI outline generator.';
+      setApiError(message);
+      toast.error(message);
+    } finally {
+      setGeneratingOutline(false);
     }
   };
 
   const synthesizeLesson = async () => {
     const mod = modules.find((m) => m.id === selectedId) ?? modules[0];
     if (!mod) return;
+    setApiError(null);
     setSynthesizing(true);
     try {
       const res = await authorizedApiFetch('/v1/ai/course-lesson', {
         method: 'POST',
         body: JSON.stringify({
+          ...(organizationId ? { organizationId } : {}),
           topic,
           category,
           moduleTitle: mod.title,
           moduleSummary: mod.summary,
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, 'Could not synthesize module lesson'));
+      }
       const data = (await res.json()) as { engine: string; lesson: LessonContentDraft };
       setNotesById((prev) => ({ ...prev, [mod.id]: data.lesson.html }));
       setLessonById((prev) => ({ ...prev, [mod.id]: data.lesson }));
       editor?.commands.setContent(data.lesson.html, { emitUpdate: false });
       toast.success(`Synthesized lesson, checkpoint quiz & starter code via ${data.engine}.`);
-    } catch {
-      const fallback: LessonContentDraft = {
-        html: `<h3>${mod.title}</h3><p>${mod.summary}</p><ul><li><strong>Objective:</strong> Apply ${topic} safeguards cleanly inside a testable lab unit.</li></ul>`,
-        quizQuestion: `What is the primary goal of "${mod.title}"?`,
-        quizChoices: [
-          `Verify ${topic} controls inside isolated reproducible sandboxes`,
-          'Skip validation checks during rapid deployments',
-        ],
-        correctChoiceIndex: 0,
-        starterCode: `print("${topic} verification passed")`,
-        language: 'python',
-      };
-      setNotesById((prev) => ({ ...prev, [mod.id]: fallback.html }));
-      setLessonById((prev) => ({ ...prev, [mod.id]: fallback }));
-      editor?.commands.setContent(fallback.html, { emitUpdate: false });
-      toast.info('Generated offline lesson & quiz draft (start apps/api on :4000 for live endpoint synthesis).');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to reach AI lesson synthesizer.';
+      setApiError(message);
+      toast.error(message);
     } finally {
       setSynthesizing(false);
     }
@@ -296,6 +373,7 @@ export function AiCourseBuilderWorkspace({
 
   const saveBlueprintToWorkspace = async () => {
     if (!isLiveWorkspace || !workspaceSlug) return;
+    setApiError(null);
     setSavingBlueprint(true);
     try {
       const res = await saveAiBlueprintAction({
@@ -310,6 +388,7 @@ export function AiCourseBuilderWorkspace({
           quizChoices: lessonById[mod.id]?.quizChoices,
           correctChoiceIndex: lessonById[mod.id]?.correctChoiceIndex,
           starterCode: lessonById[mod.id]?.starterCode,
+          language: lessonById[mod.id]?.language,
           units: mod.units.map((u) => ({
             title: u.title,
             kind: u.kind,
@@ -320,7 +399,9 @@ export function AiCourseBuilderWorkspace({
         })),
       });
       if (res.error || !res.courseId) {
-        toast.error(res.error ?? 'Could not save blueprint.');
+        const message = res.error ?? 'Could not save blueprint.';
+        setApiError(message);
+        toast.error(message);
         return;
       }
       toast.success('Saved AI blueprint modules & units into workspace Postgres.');
@@ -331,13 +412,19 @@ export function AiCourseBuilderWorkspace({
   };
 
   const resetDraft = () => {
+    setTopic(DEFAULT_TOPIC);
+    setCategory(DEFAULT_CATEGORY);
+    setStyle(DEFAULT_STYLE);
+    setModuleCount(DEFAULT_MODULE_COUNT);
+    setTargetAudience(DEFAULT_TARGET_AUDIENCE);
     setModules(INITIAL_MODULES);
     setSelectedId(INITIAL_MODULES[0]!.id);
     const defaults = Object.fromEntries(INITIAL_MODULES.map((m) => [m.id, buildDefaultNotesHtml(m)]));
     setNotesById(defaults);
     setLessonById({});
     setSelectedQuizChoice({});
-    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    setApiError(null);
+    window.localStorage.removeItem(draftStorageKey);
     editor?.commands.setContent(defaults[INITIAL_MODULES[0]!.id] ?? '', { emitUpdate: false });
     toast.success('Reset course draft to clean baseline.');
   };
@@ -346,6 +433,11 @@ export function AiCourseBuilderWorkspace({
     id: m.id,
     position: { x: 40 + idx * 270, y: idx % 2 === 0 ? 40 : 140 },
     data: { label: `${m.title} (${m.units.length} units)` },
+    selected: m.id === selectedId,
+    style:
+      m.id === selectedId
+        ? { borderColor: '#5b3cc4', borderWidth: 2, background: '#f3edff' }
+        : undefined,
   }));
 
   const flowEdges: Edge[] = modules.slice(1).map((m, idx) => ({
@@ -359,34 +451,64 @@ export function AiCourseBuilderWorkspace({
 
   return (
     <div className="space-y-6">
+      {apiError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent-warm/40 bg-accent-peach/80 px-4 py-3 text-xs text-foreground shadow-xs"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <WarningCircleIcon weight="duotone" className="size-4 shrink-0 text-accent-warm" />
+            <span>{apiError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setApiError(null)}
+            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-bold hover:bg-surface-muted"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* 3-Click Intent Capture Bar */}
       <section className="glass-card p-5">
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-[220px] flex-1">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">1. Course Topic</label>
+            <label htmlFor="builder-topic" className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">
+              1. Course Topic
+            </label>
             <input
+              id="builder-topic"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               className="mt-1 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">2. Domain Track</label>
+            <label htmlFor="builder-category" className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">
+              2. Domain Track
+            </label>
             <select
+              id="builder-category"
               value={category}
-              onChange={(e) => setCategory(e.target.value as typeof category)}
+              onChange={(e) => setCategory(e.target.value as CourseCategory)}
               className="mt-1 block rounded-xl border border-border bg-background px-3 py-2 text-sm"
             >
-              <option value="cybersecurity">Cybersecurity (E2B / Kata)</option>
-              <option value="ai_ml">AI & ML (JupyterLite / Modal GPU)</option>
-              <option value="software">Software (OnlineCompiler / WebContainer)</option>
+              {CATEGORY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </div>
           <div>
-            <label className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">3. Format</label>
+            <label htmlFor="builder-style" className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">
+              3. Format
+            </label>
             <select
+              id="builder-style"
               value={style}
-              onChange={(e) => setStyle(e.target.value as typeof style)}
+              onChange={(e) => setStyle(e.target.value as PedagogicalStyle)}
               className="mt-1 block rounded-xl border border-border bg-background px-3 py-2 text-sm"
             >
               <option value="deep_bootcamp">Deep Bootcamp</option>
@@ -394,13 +516,44 @@ export function AiCourseBuilderWorkspace({
               <option value="socratic_workshop">Socratic Workshop</option>
             </select>
           </div>
+          <div className="w-28">
+            <label htmlFor="builder-module-count" className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">
+              Modules
+            </label>
+            <select
+              id="builder-module-count"
+              value={moduleCount}
+              onChange={(e) => setModuleCount(Number.parseInt(e.target.value, 10))}
+              className="mt-1 block w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
+            >
+              {[2, 3, 4, 5, 6].map((count) => (
+                <option key={count} value={count}>
+                  {count} modules
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="min-w-[160px] flex-1 sm:max-w-[220px]">
+            <label htmlFor="builder-audience" className="text-[11px] font-bold uppercase tracking-wider text-muted-ink">
+              Target Audience
+            </label>
+            <input
+              id="builder-audience"
+              value={targetAudience}
+              maxLength={120}
+              onChange={(e) => setTargetAudience(e.target.value)}
+              placeholder="e.g. Practitioners"
+              className="mt-1 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
+            />
+          </div>
           <button
             type="button"
             onClick={generateOutline}
-            disabled={isPending}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground shadow-xs"
+            disabled={generatingOutline || isPending}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground shadow-xs disabled:opacity-60"
           >
-            <SparkleIcon weight="duotone" className="size-4" /> Generate Paused Outline
+            <SparkleIcon weight="duotone" className="size-4" />
+            {generatingOutline || isPending ? 'Generating...' : 'Generate Paused Outline'}
           </button>
         </div>
       </section>
@@ -467,7 +620,13 @@ export function AiCourseBuilderWorkspace({
             </div>
           ) : (
             <div className="mt-3 h-[340px] w-full overflow-hidden rounded-xl border border-border">
-              <ReactFlow nodes={flowNodes} edges={flowEdges} nodesDraggable={false} fitView>
+              <ReactFlow
+                nodes={flowNodes}
+                edges={flowEdges}
+                nodesDraggable={false}
+                onNodeClick={(_event, node) => setSelectedId(node.id)}
+                fitView
+              >
                 <Background />
                 <Controls />
               </ReactFlow>

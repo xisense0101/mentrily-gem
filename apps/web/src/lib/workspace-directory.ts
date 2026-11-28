@@ -13,7 +13,10 @@ const WORKSPACE_ROLES = new Set<WorkspaceNavContext['role']>([
 ]);
 
 /** Maps only the signed-in user's RLS-filtered membership rows to navigation data. */
-export function mapMembershipRows(rows: unknown): WorkspaceNavContext[] {
+export function mapMembershipRows(
+  rows: unknown,
+  seatCountsByOrg?: Readonly<Record<string, number>>,
+): WorkspaceNavContext[] {
   if (!Array.isArray(rows)) return [];
 
   const workspaces: WorkspaceNavContext[] = [];
@@ -40,6 +43,12 @@ export function mapMembershipRows(rows: unknown): WorkspaceNavContext[] {
     ) continue;
 
     seen.add(organization.slug);
+    const hydratedCount = seatCountsByOrg?.[organization.id];
+    const usedSeats =
+      typeof hydratedCount === 'number' && Number.isSafeInteger(hydratedCount) && hydratedCount >= 0
+        ? hydratedCount
+        : null;
+
     workspaces.push({
       organizationId: organization.id,
       slug: organization.slug,
@@ -47,7 +56,7 @@ export function mapMembershipRows(rows: unknown): WorkspaceNavContext[] {
       workspaceType: organization.workspace_type as WorkspaceNavContext['workspaceType'],
       role: row.role as WorkspaceNavContext['role'],
       maxSeats: organization.max_seats,
-      usedSeats: null,
+      usedSeats,
       ...(typeof organization.custom_hostname === 'string' && organization.custom_hostname
         ? { customHostname: organization.custom_hostname }
         : {}),

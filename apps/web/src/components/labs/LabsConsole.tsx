@@ -1,13 +1,37 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { ArrowsClockwiseIcon } from '@phosphor-icons/react/dist/ssr/ArrowsClockwise';
 import { CpuIcon } from '@phosphor-icons/react/dist/ssr/Cpu';
 import { RocketLaunchIcon } from '@phosphor-icons/react/dist/ssr/RocketLaunch';
 import { ShieldCheckIcon } from '@phosphor-icons/react/dist/ssr/ShieldCheck';
+import { StopCircleIcon } from '@phosphor-icons/react/dist/ssr/StopCircle';
 import { AppIcon } from '@/components/icons/AppIcon';
 import { authorizedApiFetch } from '@/lib/supabase/browser';
 import { toast } from 'sonner';
+
+export interface PersistedLabSession {
+  id: string;
+  provider: string;
+  presetId: string;
+  sandboxId: string;
+  status: string;
+  launchPath?: string | null;
+  createdAt: string;
+  unitId?: string | null;
+}
+
+const PRESET_ALIASES: Record<string, string> = {
+  'cyber-network-triage': 'cyber-packet-triage',
+  'ai-gpu-finetune': 'ai-lora-finetuning',
+};
+
+function resolvePresetId(rawPreset: string | undefined): string | null {
+  if (!rawPreset) return null;
+  const normalized = PRESET_ALIASES[rawPreset] ?? rawPreset;
+  return PRESETS.some((p) => p.id === normalized) ? normalized : null;
+}
 
 interface LabPreset {
   id: string;
@@ -64,7 +88,10 @@ const PRESETS: LabPreset[] = [
 ];
 
 interface LaunchResult {
+  sessionId?: string;
+  persisted?: boolean;
   sandboxId: string;
+  presetId?: string;
   status: string;
   runtime: string;
   executionMode: string;
@@ -92,14 +119,55 @@ interface DepotBuildPlan {
   recentBuilds?: Array<Record<string, unknown>>;
 }
 
-export function LabsConsole({ organizationId }: { organizationId?: string }) {
-  const [selectedId, setSelectedId] = useState(PRESETS[0]!.id);
+export function LabsConsole({
+  organizationId,
+  initialPreset,
+  initialSessions = [],
+}: {
+  organizationId?: string;
+  initialPreset?: string;
+  initialSessions?: PersistedLabSession[];
+}) {
+  const [selectedId, setSelectedId] = useState(() => resolvePresetId(initialPreset) ?? PRESETS[0]!.id);
   const [launching, setLaunching] = useState(false);
   const [launched, setLaunched] = useState<LaunchResult | null>(null);
   const [depotPlan, setDepotPlan] = useState<DepotBuildPlan | null>(null);
+  const [sessions, setSessions] = useState<PersistedLabSession[]>(initialSessions);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [terminatingId, setTerminatingId] = useState<string | null>(null);
 
   const selected = PRESETS.find((p) => p.id === selectedId) ?? PRESETS[0]!;
   const targetOrgId = organizationId ?? '10000000-0000-4000-8000-000000000001';
+
+  useEffect(() => {
+    const queryPreset =
+      initialPreset ??
+      (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('preset') ?? undefined : undefined);
+    const matched = resolvePresetId(queryPreset);
+    if (matched) {
+      setSelectedId(matched);
+    }
+  }, [initialPreset]);
+
+  const refreshSessions = useCallback(async () => {
+    setLoadingSessions(true);
+    try {
+      const res = await authorizedApiFetch(`/v1/labs/sessions/${encodeURIComponent(targetOrgId)}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { persisted?: boolean; sessions?: PersistedLabSession[] };
+      if (Array.isArray(data.sessions) && (data.persisted || data.sessions.length > 0)) {
+        setSessions(data.sessions);
+      }
+    } catch {
+      // Preserve initial server-loaded sessions when API is offline
+    } finally {
+      setLoadingSessions(false);
+    }
+  }, [targetOrgId]);
+
+  useEffect(() => {
+    void refreshSessions();
+  }, [refreshSessions]);
 
   const launchLab = async (preset: LabPreset) => {
     setLaunching(true);
@@ -109,7 +177,7 @@ export function LabsConsole({ organizationId }: { organizationId?: string }) {
         method: 'POST',
         body: JSON.stringify({
           organizationId: targetOrgId,
-          unitId: '20000000-0000-4000-8000-000000000002',
+          presetId: preset.id,
           requirements: {
             track: preset.track,
             requiresGpu: preset.requiresGpu,
@@ -121,11 +189,45 @@ export function LabsConsole({ organizationId }: { organizationId?: string }) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as LaunchResult;
       setLaunched(json);
+      if (json.sessionId) {
+        const now = new Date().toISOString();
+        setSessions((prev) => [
+          {
+            id: json.sessionId!,
+            provider: json.runtime,
+            presetId: json.presetId ?? preset.id,
+            sandboxId: json.sandboxId,
+            status: json.status === 'provisioned' ? 'ready' : json.status,
+            launchPath: json.launchPath ?? null,
+            createdAt: now,
+          },
+          ...prev.filter((item) => item.id !== json.sessionId),
+        ]);
+      }
+      void refreshSessions();
       toast.success(`Resolved runtime "${json.runtime}" (${json.sandboxId})`);
     } catch {
       toast.error('Start apps/api on :4000 to provision interactive lab runtimes.');
     } finally {
       setLaunching(false);
+    }
+  };
+
+  const terminateSession = async (sessionId: string) => {
+    setTerminatingId(sessionId);
+    try {
+      const res = await authorizedApiFetch(`/v1/labs/sessions/${encodeURIComponent(sessionId)}/terminate`, {
+        method: 'POST',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSessions((prev) =>
+        prev.map((item) => (item.id === sessionId ? { ...item, status: 'terminated' } : item)),
+      );
+      toast.success('Lab session terminated.');
+    } catch {
+      toast.error('Unable to terminate lab session.');
+    } finally {
+      setTerminatingId(null);
     }
   };
 
@@ -276,6 +378,80 @@ export function LabsConsole({ organizationId }: { organizationId?: string }) {
             Select any Cyber, AI GPU, or WASM preset above and click Launch Runtime to provision its isolated sandbox
             descriptor from <code className="font-mono">POST /v1/labs/launch</code>.
           </p>
+        )}
+      </section>
+
+      <section className="glass-card p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div className="text-xs font-bold uppercase tracking-wider text-primary">
+            Persisted Lab Sessions ({sessions.length})
+          </div>
+          <button
+            type="button"
+            disabled={loadingSessions}
+            onClick={() => void refreshSessions()}
+            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-bold hover:bg-surface-muted disabled:opacity-60"
+          >
+            <ArrowsClockwiseIcon className="size-3.5" />
+            {loadingSessions ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+        {sessions.length === 0 ? (
+          <p className="mt-4 text-xs text-muted-ink">
+            No lab sessions recorded yet for this workspace. Launch any preset above to persist a session.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-2.5">
+            {sessions.map((item) => {
+              const isTerminated = item.status === 'terminated';
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-muted/60 px-4 py-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-foreground">{item.presetId}</span>
+                      <span className="rounded-full bg-accent-lavender px-2 py-0.5 font-mono text-[10px] font-bold text-primary">
+                        {item.provider}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          isTerminated
+                            ? 'bg-surface text-muted-ink'
+                            : 'bg-accent-sage text-foreground'
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-ink">
+                      Sandbox: {item.sandboxId} · {new Date(item.createdAt).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {item.launchPath && !isTerminated && (
+                      <Link
+                        href={item.launchPath}
+                        className="rounded-lg bg-accent-warm px-2.5 py-1.5 text-[11px] font-bold text-white"
+                      >
+                        Open {item.launchPath}
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isTerminated || terminatingId === item.id}
+                      onClick={() => void terminateSession(item.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] font-bold text-foreground hover:bg-accent-peach disabled:opacity-45"
+                    >
+                      <StopCircleIcon weight="duotone" className="size-3.5 text-accent-warm" />
+                      {terminatingId === item.id ? 'Terminating…' : isTerminated ? 'Terminated' : 'Terminate'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </section>
     </div>

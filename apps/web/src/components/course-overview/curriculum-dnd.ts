@@ -116,6 +116,7 @@ const BLOCK_SUMMARY_LABELS: Record<LessonBlock['type'], string> = {
   text: 'Reading',
   upsell: 'Upsell',
   referral: 'Referral',
+  live_session: 'Live Session',
 };
 
 const BLOCK_PRIORITY: LessonBlock['type'][] = [

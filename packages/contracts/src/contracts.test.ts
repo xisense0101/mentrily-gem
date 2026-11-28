@@ -113,6 +113,17 @@ describe('@mentrily/contracts domain contracts', () => {
       expect(parsed.type).toBe(type);
     }
 
+    expect(LessonBlockSchema.parse({
+      id: 'video-asset',
+      type: 'video',
+      url: '',
+      title: 'Managed recording',
+      muxUploadId: 'upload-1',
+      muxAssetId: 'asset-1',
+      muxPlaybackId: 'playback-1',
+      muxStatus: 'ready',
+    })).toMatchObject({ type: 'video', muxStatus: 'ready', muxPlaybackId: 'playback-1' });
+
     expect(PALETTE_BLOCK_CATALOG.content.map((item) => item.type)).toEqual([
       'text',
       'image',
@@ -132,6 +143,7 @@ describe('@mentrily/contracts domain contracts', () => {
       'ai_lab',
       'notebook',
       'whiteboard',
+      'live_session',
     ]);
     expect(PALETTE_BLOCK_CATALOG.marketing.map((item) => item.type)).toEqual(['upsell', 'referral']);
 
@@ -226,8 +238,11 @@ describe('@mentrily/contracts domain contracts', () => {
     });
     expect(blocks[2]).toMatchObject({ type: 'code', starterCode: 'print(1)' });
 
-    const draft = UnitDraftPayloadSchema.parse({ blocks });
-    expect(draft.blocks).toHaveLength(3);
+    expect(UnitDraftPayloadSchema.safeParse({ blocks }).success).toBe(false);
+    const canonicalDraft = UnitDraftPayloadSchema.parse({
+      blocks: blocks.filter((block) => block.type !== 'quiz'),
+    });
+    expect(canonicalDraft.blocks).toHaveLength(2);
 
     const sanitized = sanitizeBlocksForLearner(blocks);
     expect(sanitized.map((b) => b.type)).toEqual(['text', 'quiz', 'code']);
@@ -279,6 +294,24 @@ describe('@mentrily/contracts domain contracts', () => {
     const learnerQuiz = sanitizeBlocksForLearner([authorQuiz])[0]!;
     expect('correctIndex' in learnerQuiz).toBe(false);
     expect('correctIndexes' in learnerQuiz).toBe(false);
+
+    const authorCode = LessonBlockSchema.parse({
+      id: 'code-with-hidden-tests',
+      type: 'code',
+      language: 'python',
+      starterCode: 'print(1)',
+      expectedStdout: '1',
+      testCases: [
+        { id: 'public', name: 'Public', stdin: '', expectedStdout: '1', hidden: false, weight: 1 },
+        { id: 'hidden', name: 'Hidden', stdin: 'secret', expectedStdout: 'secret', hidden: true, weight: 1 },
+      ],
+    });
+    const learnerCode = sanitizeBlocksForLearner([authorCode])[0];
+    expect(learnerCode?.type).toBe('code');
+    if (learnerCode?.type === 'code') {
+      expect(learnerCode.testCases).toHaveLength(1);
+      expect(learnerCode.testCases?.[0]?.id).toBe('public');
+    }
   });
 
   it('enforces the 256 KB serialized JSON ceiling on UnitDraftPayloadSchema and clamps oversized legacy fields safely', () => {

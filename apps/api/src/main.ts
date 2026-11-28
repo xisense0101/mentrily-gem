@@ -59,13 +59,13 @@ async function bootstrap(): Promise<void> {
       jsonDocumentUrl: 'openapi.json',
     });
 
-    app.use(
-      '/docs',
-      apiReference({
-        content: openApiDoc,
-        withFastify: true,
-      }),
-    );
+    const scalarDocs = apiReference({
+      url: '/openapi.json',
+      withFastify: true,
+    });
+
+    app.use('/docs', scalarDocs);
+    app.use('/reference', scalarDocs);
   }
 
   const port = Number(process.env.PORT ?? 4000);

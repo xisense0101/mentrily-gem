@@ -1,6 +1,9 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { ArrowRightIcon } from '@phosphor-icons/react/dist/ssr/ArrowRight';
 import { VideoCameraIcon } from '@phosphor-icons/react/dist/ssr/VideoCamera';
 import {
   EditorialIllustration,
@@ -77,12 +80,16 @@ const MODE_CARDS: Array<{
 ];
 
 export function VideoWebinarConsole({
+  workspaceSlug: propSlug,
   organizationId,
   initialSessions = [],
 }: {
+  workspaceSlug?: string;
   organizationId?: string;
   initialSessions?: PersistedVideoSessionSummary[];
 }) {
+  const params = useParams<{ slug?: string }>();
+  const workspaceSlug = propSlug ?? (typeof params?.slug === 'string' ? params.slug : 'creator-studio');
   const [mode, setMode] = useState<VideoMode>('hr_interview');
   const [title, setTitle] = useState('Staff Backend Systems Interview Panel');
   const [roomId, setRoomId] = useState('acme-staff-swe-panel');
@@ -202,8 +209,16 @@ export function VideoWebinarConsole({
               <div className="mt-1 font-bold">
                 {planned.liveToVod ? 'Mux Instant Live-to-VOD' : planned.recordingEgress ?? 'Breakout Ready'}
               </div>
-              <div className="mt-0.5 text-[11px] text-muted-ink">
-                LiveKit keys: {planned.livekitConfigured ? 'Configured' : 'Set LIVEKIT_API_KEY in .env'}
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-ink">
+                  LiveKit keys: {planned.livekitConfigured ? 'Configured' : 'Set LIVEKIT_API_KEY'}
+                </span>
+                <Link
+                  href={`/w/${workspaceSlug}/live/${planned.roomId}`}
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-bold text-primary-foreground"
+                >
+                  Join Room <ArrowRightIcon weight="bold" className="size-3" />
+                </Link>
               </div>
             </div>
           </div>
@@ -216,14 +231,25 @@ export function VideoWebinarConsole({
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
               {sessions.map((s) => (
-                <div key={s.id} className="flex items-center justify-between rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs">
+                <div
+                  key={s.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs"
+                >
                   <div className="min-w-0">
                     <div className="truncate font-bold">{s.title}</div>
                     <div className="truncate font-mono text-[11px] text-muted-ink">{s.roomId}</div>
                   </div>
-                  <span className="ml-2 shrink-0 rounded-full bg-accent-lavender px-2.5 py-0.5 font-mono text-[10px] font-bold text-primary">
-                    {s.mode}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="rounded-full bg-accent-lavender px-2.5 py-0.5 font-mono text-[10px] font-bold text-primary">
+                      {s.mode}
+                    </span>
+                    <Link
+                      href={`/w/${workspaceSlug}/live/${s.roomId}`}
+                      className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-foreground px-2.5 text-[11px] font-bold text-surface transition hover:opacity-90"
+                    >
+                      Join Room <ArrowRightIcon weight="bold" className="size-3" />
+                    </Link>
+                  </div>
                 </div>
               ))}
             </div>

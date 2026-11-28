@@ -15,6 +15,9 @@ export type { UnitSubmissionPayload } from './QuizAndResponseSection';
 export interface BlockCanvasRendererProps {
   blocks: LessonBlock[];
   title: string;
+  unitId?: string;
+  demoMode?: boolean;
+  workspaceSlug?: string;
   onComplete?: () => void | Promise<void>;
   onSubmitUnit?: (
     payload: UnitSubmissionPayload,
@@ -28,15 +31,21 @@ export interface BlockCanvasRendererProps {
 
 function SecondaryLabBlock({
   block,
+  unitId,
+  demoMode,
   onAttemptRecorded,
 }: {
   block: LessonBlock;
+  unitId?: string;
+  demoMode?: boolean;
   onAttemptRecorded?: (attempt: { summary: string; passed: boolean; timestamp: string }) => void;
 }) {
   if (block.type === 'code') {
     return (
       <div className="overflow-hidden rounded-2xl border border-border">
         <CodeWorkspace
+          unitId={unitId}
+          demoMode={demoMode}
           language={block.language}
           initialCode={block.starterCode}
           expectedStdout={block.expectedStdout}
@@ -66,6 +75,9 @@ function SecondaryLabBlock({
 export function BlockCanvasRenderer({
   blocks,
   title,
+  unitId,
+  demoMode,
+  workspaceSlug,
   onComplete,
   onSubmitUnit,
   onAttemptRecorded,
@@ -117,7 +129,12 @@ export function BlockCanvasRenderer({
                 <div className="mt-3 h-1 w-14 rounded-full bg-primary" />
               </div>
               {blocks.map((block) => (
-                <SupportingBlock key={block.id} block={block} />
+                <SupportingBlock
+                  key={block.id}
+                  block={block}
+                  unitId={unitId}
+                  workspaceSlug={workspaceSlug}
+                />
               ))}
               <button
                 type="button"
@@ -164,9 +181,24 @@ export function BlockCanvasRenderer({
                   return null;
                 }
                 if (block.type === 'code' || block.type === 'web' || block.type === 'notebook') {
-                  return <SecondaryLabBlock key={block.id} block={block} onAttemptRecorded={onAttemptRecorded} />;
+                  return (
+                    <SecondaryLabBlock
+                      key={block.id}
+                      block={block}
+                      unitId={unitId}
+                      demoMode={demoMode}
+                      onAttemptRecorded={onAttemptRecorded}
+                    />
+                  );
                 }
-                return <SupportingBlock key={block.id} block={block} />;
+                return (
+                  <SupportingBlock
+                    key={block.id}
+                    block={block}
+                    unitId={unitId}
+                    workspaceSlug={workspaceSlug}
+                  />
+                );
               })}
 
               {hasSecondaryQuizzesInCodeMode && (
@@ -204,6 +236,8 @@ export function BlockCanvasRenderer({
       )}
       {profile === 'CODING' && primary?.type === 'code' && (
         <CodeWorkspace
+          unitId={unitId}
+          demoMode={demoMode}
           language={primary.language}
           initialCode={primary.starterCode}
           expectedStdout={primary.expectedStdout}

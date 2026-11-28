@@ -6,6 +6,7 @@ import type { CourseUnit } from '@/lib/courses/repository';
 import { ArrowDownIcon } from '@phosphor-icons/react/dist/ssr/ArrowDown';
 import { ArrowUpIcon } from '@phosphor-icons/react/dist/ssr/ArrowUp';
 import { CodeIcon } from '@phosphor-icons/react/dist/ssr/Code';
+import { CopyIcon } from '@phosphor-icons/react/dist/ssr/Copy';
 import { DotsSixVerticalIcon } from '@phosphor-icons/react/dist/ssr/DotsSixVertical';
 import { FileTextIcon } from '@phosphor-icons/react/dist/ssr/FileText';
 import { FlaskIcon } from '@phosphor-icons/react/dist/ssr/Flask';
@@ -40,6 +41,7 @@ export interface SortableLessonRowProps {
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDelete: () => void;
+  onDuplicate: () => void;
 }
 
 export function SortableLessonRow({
@@ -53,6 +55,7 @@ export function SortableLessonRow({
   onMoveUp,
   onMoveDown,
   onDelete,
+  onDuplicate,
 }: SortableLessonRowProps) {
   const { ref, handleRef, isDragging } = useSortable({
     id: `unit:${unit.id}`,
@@ -77,7 +80,7 @@ export function SortableLessonRow({
           : 'border-border/80 hover:border-primary/40'
       }`}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="flex min-w-[200px] flex-1 items-center gap-2.5">
         <button
           ref={handleRef}
           type="button"
@@ -144,6 +147,15 @@ export function SortableLessonRow({
           <NotePencilIcon weight="duotone" className="size-3.5" />
           Edit Lesson
         </Link>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onDuplicate}
+          aria-label={`Duplicate lesson ${unit.title}`}
+          className="grid size-8 place-items-center rounded-lg border border-border bg-surface text-muted-ink hover:border-primary/40 hover:bg-accent-lavender hover:text-primary disabled:opacity-40"
+        >
+          <CopyIcon className="size-3.5" />
+        </button>
         <button
           type="button"
           disabled={busy}

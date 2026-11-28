@@ -25,14 +25,23 @@ export interface BroadcastSignalPayload {
   timestamp: string;
 }
 
+function resolveTicketRole(userRole: string): 'member' | 'proctor' | 'hr_interviewer' {
+  if (userRole === 'hr_interviewer') return 'hr_interviewer';
+  if (['owner', 'partner_admin', 'admin', 'instructor', 'proctor'].includes(userRole)) {
+    return 'proctor';
+  }
+  return 'member';
+}
+
 export function useProctoringTransport(options: {
   sessionId: string;
+  organizationId?: string;
   tier: ProctoringTier;
   userId?: string;
   userRole?: string;
   warningCount: number;
 }) {
-  const { sessionId, tier, userId, userRole = 'member', warningCount } = options;
+  const { sessionId, organizationId, tier, userId, userRole = 'member', warningCount } = options;
   const [preference, setPreference] = useState<TransportPreference>('hybrid_auto');
   const [activeEngine, setActiveEngine] = useState<ActiveTransportEngine>('disconnected');
   const [presenceList, setPresenceList] = useState<PresenceParticipant[]>([]);
@@ -72,7 +81,11 @@ export function useProctoringTransport(options: {
       try {
         const res = await authorizedApiFetch('/v1/proctoring/tickets', {
           method: 'POST',
-          body: JSON.stringify({ sessionId, role: userRole === 'proctor' ? 'proctor' : 'member' }),
+          body: JSON.stringify({
+            sessionId,
+            ...(organizationId ? { organizationId } : {}),
+            role: resolveTicketRole(userRole),
+          }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const { wsUrl, token } = (await res.json()) as { wsUrl: string; token: string };
@@ -100,7 +113,7 @@ export function useProctoringTransport(options: {
         return false;
       }
     },
-    [pushLog, sessionId, userRole],
+    [organizationId, pushLog, sessionId, userRole],
   );
 
   const connect = useCallback(

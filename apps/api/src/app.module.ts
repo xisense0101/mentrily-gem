@@ -18,6 +18,7 @@ import {
   ProctoringPolicyService,
 } from './modules/proctoring/proctoring.service.js';
 import { AiCourseController, AiCourseService } from './modules/ai/ai-course.service.js';
+import { AiHiringController, AiHiringService } from './modules/ai/ai-hiring.service.js';
 import {
   IntegrationsController,
   IntegrationsService,
@@ -33,6 +34,7 @@ import { CommerceController, CommerceService } from './modules/commerce/commerce
     LabsController,
     ProctoringController,
     AiCourseController,
+    AiHiringController,
     IntegrationsController,
     EcosystemController,
     CommerceController,
@@ -50,6 +52,7 @@ import { CommerceController, CommerceService } from './modules/commerce/commerce
     LabsService,
     ProctoringPolicyService,
     AiCourseService,
+    AiHiringService,
     IntegrationsService,
     EcosystemService,
     CommerceService,

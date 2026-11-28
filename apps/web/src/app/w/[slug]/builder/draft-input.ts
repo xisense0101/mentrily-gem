@@ -1,5 +1,6 @@
 import {
   LessonBlockSchema,
+  getResponseBlock,
   type ExecutionProviderTarget,
   type LessonBlock,
   type UnitKind,
@@ -30,6 +31,12 @@ export interface AiBlueprintUnitInput {
   objective: string;
   estimatedMinutes: number;
   recommendedRuntime: ExecutionProviderTarget;
+  lessonHtml?: string;
+  quizQuestion?: string;
+  quizChoices?: string[];
+  correctChoiceIndex?: number;
+  starterCode?: string;
+  language?: string;
 }
 
 /** Pure validation for untrusted Server Action form data. */
@@ -69,6 +76,39 @@ function pushValidatedBlock(target: LessonBlock[], candidate: unknown): void {
   }
 }
 
+function buildQuizCandidate(
+  id: string,
+  question: string,
+  rawChoices: string[] | undefined,
+  rawCorrectIndex: number | undefined,
+) {
+  const cleanedChoices = (rawChoices ?? [])
+    .filter((choice): choice is string => typeof choice === 'string')
+    .map((choice) => choice.trim().slice(0, 400))
+    .filter((choice) => choice.length > 0)
+    .slice(0, 10);
+
+  const choices =
+    cleanedChoices.length >= 2
+      ? cleanedChoices
+      : [...cleanedChoices, 'Option A', 'Option B'].slice(0, 2);
+
+  const rawIndex =
+    typeof rawCorrectIndex === 'number' && Number.isInteger(rawCorrectIndex)
+      ? rawCorrectIndex
+      : 0;
+  const correctIndex = Math.max(0, Math.min(choices.length - 1, rawIndex));
+
+  return {
+    id,
+    type: 'quiz' as const,
+    question: question.slice(0, 1000),
+    choices,
+    selectionMode: 'single' as const,
+    correctIndex,
+  };
+}
+
 /** Converts an AI blueprint module + unit specification into schema-valid LessonBlock[] items. */
 export function buildAiUnitBlocks(
   mod: AiBlueprintModuleInput,
@@ -77,7 +117,7 @@ export function buildAiUnitBlocks(
   const blocks: LessonBlock[] = [];
   const nextId = () => nextBlockId(blocks.length);
 
-  const lessonHtml = mod.lessonHtml?.trim();
+  const lessonHtml = (unit.lessonHtml ?? mod.lessonHtml)?.trim();
   const objective = unit.objective?.trim() ?? '';
   const summary = mod.summary?.trim() ?? '';
 
@@ -96,8 +136,11 @@ export function buildAiUnitBlocks(
     });
   }
 
-  const starterCode = mod.starterCode?.trim() ?? '';
-  const language = (mod.language?.trim() || 'python').slice(0, 40);
+  const starterCode = (unit.starterCode ?? mod.starterCode)?.trim() ?? '';
+  const language = ((unit.language ?? mod.language)?.trim() || 'python').slice(0, 40);
+  const quizQuestion = (unit.quizQuestion ?? mod.quizQuestion)?.trim();
+  const quizChoices = unit.quizChoices ?? mod.quizChoices;
+  const correctChoiceIndex = unit.correctChoiceIndex ?? mod.correctChoiceIndex;
 
   if (unit.kind === 'CYBER_LAB') {
     pushValidatedBlock(blocks, {
@@ -135,9 +178,19 @@ export function buildAiUnitBlocks(
       starterCode: (starterCode || '# Write your solution here\n').slice(0, 40_000),
       expectedStdout: '',
     });
+  } else if (unit.kind === 'QUIZ') {
+    pushValidatedBlock(
+      blocks,
+      buildQuizCandidate(
+        nextId(),
+        quizQuestion || objective || unit.title.trim() || 'Checkpoint Quiz',
+        quizChoices,
+        correctChoiceIndex,
+      ),
+    );
   }
 
-  if (starterCode && unit.kind !== 'NOTEBOOK' && unit.kind !== 'CODE') {
+  if (starterCode && !getResponseBlock(blocks)) {
     pushValidatedBlock(blocks, {
       id: nextId(),
       type: 'code',
@@ -147,33 +200,11 @@ export function buildAiUnitBlocks(
     });
   }
 
-  const quizQuestion = mod.quizQuestion?.trim();
-  if (quizQuestion) {
-    const cleanedChoices = (mod.quizChoices ?? [])
-      .filter((choice): choice is string => typeof choice === 'string')
-      .map((choice) => choice.trim().slice(0, 400))
-      .filter((choice) => choice.length > 0)
-      .slice(0, 10);
-
-    const choices =
-      cleanedChoices.length >= 2
-        ? cleanedChoices
-        : [...cleanedChoices, 'Option A', 'Option B'].slice(0, 2);
-
-    const rawIndex =
-      typeof mod.correctChoiceIndex === 'number' && Number.isInteger(mod.correctChoiceIndex)
-        ? mod.correctChoiceIndex
-        : 0;
-    const correctIndex = Math.max(0, Math.min(choices.length - 1, rawIndex));
-
-    pushValidatedBlock(blocks, {
-      id: nextId(),
-      type: 'quiz',
-      question: quizQuestion.slice(0, 1000),
-      choices,
-      selectionMode: 'single',
-      correctIndex,
-    });
+  if (quizQuestion && !getResponseBlock(blocks)) {
+    pushValidatedBlock(
+      blocks,
+      buildQuizCandidate(nextId(), quizQuestion, quizChoices, correctChoiceIndex),
+    );
   }
 
   if (blocks.length === 0) {

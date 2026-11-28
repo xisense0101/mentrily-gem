@@ -3,10 +3,11 @@ import { notFound } from 'next/navigation';
 import { deriveUnitKindFromBlocks } from '@mentrily/contracts';
 import { ArrowLeftIcon } from '@phosphor-icons/react/dist/ssr/ArrowLeft';
 import { SignInIcon } from '@phosphor-icons/react/dist/ssr/SignIn';
+import { CoursePreviewPlayer, type CoursePreviewSection } from '@/components/course-player/CoursePreviewPlayer';
 import { SEEDED_PREVIEW_SECTIONS } from '@/components/course-player/demo-course';
 import { EditorialIllustration } from '@/components/illustrations/EditorialIllustration';
 import { AppShell } from '@/components/shell/AppShell';
-import type { CourseStructure } from '@/lib/courses/repository';
+import { getCourseSyllabusPreview, type CourseStructure } from '@/lib/courses/repository';
 import { getCourseWorkspaceViewForRequest } from '@/lib/courses/server';
 import { loadPublicMarketplaceCourseById } from '@/lib/courses/storage-urls.server';
 import { createSupabaseServerClient, getSupabaseConfig } from '@/lib/supabase/server';
@@ -122,6 +123,21 @@ export default async function WorkspaceCourseDetailPage({
     const matched = await loadPublicMarketplaceCourseById(courseId);
     if (!matched || matched.organizationSlug !== slug) notFound();
 
+    const supabase = await createSupabaseServerClient();
+    const syllabusModules = await getCourseSyllabusPreview(supabase, matched.id).catch(() => []);
+    const syllabusSections: CoursePreviewSection[] = syllabusModules.map((mod) => ({
+      id: mod.id,
+      title: mod.title,
+      units: mod.units.map((u) => ({
+        id: u.id,
+        title: u.title,
+        estimatedMinutes: u.estimatedMinutes,
+        blocks: [],
+        locked: true,
+        kind: u.kind,
+      })),
+    }));
+
     const guestWorkspace: WorkspaceNavContext = {
       slug: matched.organizationSlug,
       name: matched.organizationName,
@@ -133,40 +149,52 @@ export default async function WorkspaceCourseDetailPage({
 
     return (
       <AppShell workspace={guestWorkspace} workspaces={[guestWorkspace]}>
-        <div className="glass-card mx-auto max-w-2xl space-y-5 p-8 text-center">
-          {matched.thumbnailUrl ? (
-            <img
-              src={matched.thumbnailUrl}
-              alt={matched.title}
-              className="mx-auto h-48 w-full max-w-md rounded-2xl border border-border object-cover"
+        <div className="space-y-6">
+          <div className="glass-card mx-auto max-w-2xl space-y-5 p-8 text-center">
+            {matched.thumbnailUrl ? (
+              <img
+                src={matched.thumbnailUrl}
+                alt={matched.title}
+                className="mx-auto h-48 w-full max-w-md rounded-2xl border border-border object-cover"
+              />
+            ) : (
+              <EditorialIllustration name="designer-mindset" accent="primary" className="mx-auto h-40 w-auto" />
+            )}
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                {matched.organizationName} · Marketplace Course ·{' '}
+                {matched.priceCents === 0 ? 'Free' : `$${(matched.priceCents / 100).toFixed(2)}`}
+              </p>
+              <h1 className="mt-2 font-display text-3xl font-bold">{matched.title}</h1>
+              <p className="mt-2 text-sm text-muted-ink">
+                Sign in to {matched.priceCents > 0 ? 'purchase' : 'enroll'}, run interactive code &amp; lab exercises,
+                and save your progress.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href="/sign-in"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-bold text-primary-foreground shadow-xs"
+              >
+                <SignInIcon weight="bold" className="size-4" />
+                Sign in to Access Course
+              </Link>
+              <Link
+                href="/marketplace"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border px-4 text-sm font-bold text-foreground"
+              >
+                Back to Marketplace
+              </Link>
+            </div>
+          </div>
+
+          {syllabusSections.length > 0 && (
+            <CoursePreviewPlayer
+              courseTitle={matched.title}
+              sections={syllabusSections}
+              className="h-[max(460px,calc(100dvh-20rem))] max-h-[760px]"
             />
-          ) : (
-            <EditorialIllustration name="designer-mindset" accent="primary" className="mx-auto h-40 w-auto" />
           )}
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-primary">
-              {matched.organizationName} · Marketplace Course
-            </p>
-            <h1 className="mt-2 font-display text-3xl font-bold">{matched.title}</h1>
-            <p className="mt-2 text-sm text-muted-ink">
-              Sign in to enroll, run interactive code &amp; lab exercises, and save your progress.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <Link
-              href="/auth"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-bold text-primary-foreground shadow-xs"
-            >
-              <SignInIcon weight="bold" className="size-4" />
-              Sign in to Access Course
-            </Link>
-            <Link
-              href="/marketplace"
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border px-4 text-sm font-bold text-foreground"
-            >
-              Back to Marketplace
-            </Link>
-          </div>
         </div>
       </AppShell>
     );

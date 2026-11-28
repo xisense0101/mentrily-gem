@@ -67,6 +67,18 @@ describe('useLessonStudioStore', () => {
     expect(after.saveGeneration).toBe(1);
   });
 
+  it('keeps exactly one response workspace and replaces it atomically', () => {
+    const store = useLessonStudioStore.getState();
+    store.insertBlockAt('code', 1);
+    expect(useLessonStudioStore.getState().blocks.filter((block) => block.type === 'quiz' || block.type === 'code')).toHaveLength(1);
+    expect(useLessonStudioStore.getState().blocks.some((block) => block.type === 'quiz')).toBe(true);
+
+    store.replaceResponseBlock('code');
+    const after = useLessonStudioStore.getState();
+    expect(after.blocks.some((block) => block.type === 'quiz')).toBe(false);
+    expect(after.blocks.filter((block) => block.type === 'code')).toHaveLength(1);
+  });
+
   it('reorderBlocks updates block sequence immutably and undo restores prior state', () => {
     const originalRef = useLessonStudioStore.getState().blocks;
     useLessonStudioStore.getState().reorderBlocks(0, 1);

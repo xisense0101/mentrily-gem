@@ -94,6 +94,7 @@ export function MonacoCodeEditor({
     >
       <DynamicMonacoEditor
         height={height}
+        loading={<MonacoEditorSkeleton />}
         language={resolveMonacoLanguage(language)}
         value={value}
         theme="vs"

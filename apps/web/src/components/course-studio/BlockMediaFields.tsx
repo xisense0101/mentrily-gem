@@ -1,12 +1,17 @@
 'use client';
 
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { isSafeExternalHttpsUrl, type LessonBlock } from '@mentrily/contracts';
 import { CloudArrowUpIcon } from '@phosphor-icons/react/dist/ssr/CloudArrowUp';
 import { ImageIcon } from '@phosphor-icons/react/dist/ssr/Image';
 import { WarningCircleIcon } from '@phosphor-icons/react/dist/ssr/WarningCircle';
 import { toast } from 'sonner';
-import { createSignedAssetUploadAction } from '@/app/w/[slug]/courses/[courseId]/actions';
+import {
+  createMuxVideoUploadAction,
+  createSignedAssetUploadAction,
+  deleteMuxVideoAction,
+  getMuxVideoUploadStatusAction,
+} from '@/app/w/[slug]/courses/[courseId]/actions';
 import {
   EDITORIAL_ILLUSTRATIONS,
   EditorialIllustration,
@@ -20,6 +25,25 @@ interface BlockMediaFieldsProps {
   courseId: string;
   demoMode: boolean;
   onUpdate: (patch: Record<string, unknown>) => void;
+}
+
+const ASSET_LIMITS = {
+  image: 25 * 1024 * 1024,
+  pdf: 100 * 1024 * 1024,
+  audio: 100 * 1024 * 1024,
+  resource: 250 * 1024 * 1024,
+  video: 4 * 1024 * 1024 * 1024,
+} as const;
+
+function displayBytes(bytes: number) {
+  if (bytes >= 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 1024 * 1024))} GB`;
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+function mediaContentType(file: File, type: 'image' | 'pdf' | 'audio' | 'resource' | 'video') {
+  if (file.type) return file.type;
+  if (type === 'pdf' && file.name.toLowerCase().endsWith('.pdf')) return 'application/pdf';
+  return 'application/octet-stream';
 }
 
 function HttpsSafetyHint({ url }: { url: string }) {
@@ -40,15 +64,117 @@ export function BlockMediaFields({
   onUpdate,
 }: BlockMediaFieldsProps) {
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [checkingMuxStatus, setCheckingMuxStatus] = useState(false);
   const [showSvgPicker, setShowSvgPicker] = useState(false);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pollTimerRef = useRef<number | null>(null);
 
   const acceptByType: Record<string, string> = {
     image: 'image/*',
+    video: 'video/*',
     pdf: 'application/pdf,.pdf',
     audio: 'audio/*',
     resource: '*/*',
+  };
+
+  const clearPollTimer = useCallback(() => {
+    if (pollTimerRef.current) window.clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = null;
+  }, []);
+
+  useEffect(() => clearPollTimer, [clearPollTimer]);
+
+  const checkMuxStatus = useCallback(async (uploadId: string, shouldPoll = false) => {
+    clearPollTimer();
+    setCheckingMuxStatus(true);
+    try {
+      const result = await getMuxVideoUploadStatusAction({ workspaceSlug, courseId, uploadId });
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      const status = result.status ?? 'processing';
+      onUpdate({
+        muxUploadId: uploadId,
+        muxAssetId: result.assetId,
+        muxPlaybackId: result.playbackId,
+        muxStatus: status,
+        ...(result.playbackId ? { url: '' } : {}),
+      });
+      if (status === 'ready') {
+        toast.success('Your Mux video is ready to preview.');
+      } else if (status === 'errored') {
+        toast.error('Mux could not process this video. Upload another file or use an external URL.');
+      } else if (shouldPoll) {
+        pollTimerRef.current = window.setTimeout(() => void checkMuxStatus(uploadId, true), 5000);
+      }
+    } finally {
+      setCheckingMuxStatus(false);
+    }
+  }, [clearPollTimer, courseId, onUpdate, workspaceSlug]);
+
+  const handleMuxVideoUpload = async (file: File) => {
+    const contentType = mediaContentType(file, 'video');
+    if (!contentType.startsWith('video/')) {
+      toast.error('Choose a recognized video file.');
+      return;
+    }
+    if (file.size > ASSET_LIMITS.video) {
+      toast.error(`Videos must be ${displayBytes(ASSET_LIMITS.video)} or smaller.`);
+      return;
+    }
+    setUploading(true);
+    setUploadProgress(0);
+    try {
+      const signed = await createMuxVideoUploadAction({
+        workspaceSlug,
+        courseId,
+        fileName: file.name,
+        contentType,
+        byteSize: file.size,
+      });
+      const uploadUrl = signed.uploadUrl;
+      if (signed.error || !signed.uploadId || !uploadUrl) {
+        toast.error(signed.error ?? 'Could not start the Mux upload.');
+        return;
+      }
+
+      onUpdate({
+        muxUploadId: signed.uploadId,
+        muxAssetId: undefined,
+        muxPlaybackId: undefined,
+        muxStatus: 'uploading',
+        storagePath: undefined,
+        url: '',
+        title: file.name,
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('PUT', uploadUrl);
+        request.setRequestHeader('Content-Type', contentType);
+        request.upload.onprogress = (progress) => {
+          if (progress.lengthComputable) setUploadProgress(Math.round((progress.loaded / progress.total) * 100));
+        };
+        request.onerror = () => reject(new Error('The video upload could not reach Mux.'));
+        request.onload = () => {
+          if (request.status >= 200 && request.status < 300) resolve();
+          else reject(new Error(`Mux rejected the video upload (${request.status}).`));
+        };
+        request.send(file);
+      });
+      setUploadProgress(100);
+      onUpdate({ muxUploadId: signed.uploadId, muxStatus: 'processing' });
+      toast.message('Video uploaded. Mux is preparing adaptive playback.');
+      void checkMuxStatus(signed.uploadId, true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Video upload failed.');
+      onUpdate({ muxStatus: 'errored' });
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -57,6 +183,30 @@ export function BlockMediaFields({
 
     if (demoMode) {
       toast.info('Signed Storage upload is available inside workspace courses. Paste an HTTPS URL or pick an Editorial SVG in demo mode.');
+      event.target.value = '';
+      return;
+    }
+
+    if (block.type === 'video') {
+      await handleMuxVideoUpload(file);
+      event.target.value = '';
+      return;
+    }
+
+    const supportedBlockType = block.type as 'image' | 'pdf' | 'audio' | 'resource';
+    const contentType = mediaContentType(file, supportedBlockType);
+    const isExpectedType =
+      (supportedBlockType === 'image' && contentType.startsWith('image/')) ||
+      (supportedBlockType === 'pdf' && contentType === 'application/pdf') ||
+      (supportedBlockType === 'audio' && contentType.startsWith('audio/')) ||
+      supportedBlockType === 'resource';
+    if (!isExpectedType) {
+      toast.error(`Choose a valid ${supportedBlockType} file.`);
+      event.target.value = '';
+      return;
+    }
+    if (file.size > ASSET_LIMITS[supportedBlockType]) {
+      toast.error(`${supportedBlockType} files must be ${displayBytes(ASSET_LIMITS[supportedBlockType])} or smaller.`);
       event.target.value = '';
       return;
     }
@@ -74,6 +224,9 @@ export function BlockMediaFields({
         workspaceSlug,
         courseId,
         fileName: file.name,
+        contentType,
+        byteSize: file.size,
+        assetType: supportedBlockType,
       });
       if (signed.error || !signed.path || !signed.token) {
         toast.error(signed.error ?? 'Could not sign upload.');
@@ -239,35 +392,111 @@ export function BlockMediaFields({
   }
 
   if (block.type === 'video') {
+    const muxStatus = block.muxStatus;
+    const muxPlaybackId = block.muxPlaybackId;
+    const videoPreviewSrc = localPreviewUrl || (isSafeExternalHttpsUrl(block.url) ? block.url : '');
+    const removeMuxVideo = async () => {
+      if (!block.muxUploadId && !block.muxAssetId) return;
+      if (!window.confirm('Remove this hosted Mux video? This cannot be undone.')) return;
+      const result = await deleteMuxVideoAction({
+        workspaceSlug,
+        courseId,
+        uploadId: block.muxUploadId,
+        assetId: block.muxAssetId,
+      });
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      clearPollTimer();
+      onUpdate({ muxUploadId: undefined, muxAssetId: undefined, muxPlaybackId: undefined, muxStatus: undefined });
+      toast.success(result.success ?? 'Hosted video removed.');
+    };
     return (
-      <div className="grid gap-2 sm:grid-cols-[1fr_9rem]">
-        <div className="sm:col-span-2">
+      <div className="space-y-3">
+        <div className="rounded-2xl border border-primary/20 bg-accent-lavender/30 p-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-black uppercase tracking-[0.14em] text-primary">Mux video</p>
+              <p className="mt-1 text-xs leading-5 text-muted-ink">Adaptive streaming, automatic encoding, and a responsive learner player.</p>
+            </div>
+            {muxStatus && (
+              <span className={`rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wide ${
+                muxStatus === 'ready' ? 'bg-emerald-100 text-emerald-800' : muxStatus === 'errored' ? 'bg-red-100 text-red-700' : 'bg-white text-primary'
+              }`}>
+                {muxStatus === 'ready' ? 'Ready' : muxStatus === 'errored' ? 'Needs attention' : muxStatus}
+              </span>
+            )}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
           <input
-            value={block.url}
-            onChange={(e) => onUpdate({ url: e.target.value })}
-            placeholder="Public HTTPS video URL"
-            aria-label="Video URL"
-            className="min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+            ref={fileInputRef}
+            type="file"
+            accept={acceptByType.video}
+            onChange={handleUpload}
+            className="hidden"
           />
-          <HttpsSafetyHint url={block.url} />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-xs font-bold text-foreground hover:border-primary disabled:opacity-50"
+          >
+            <CloudArrowUpIcon className="size-4 text-primary" />
+            {uploading ? `Uploading${uploadProgress === null ? '…' : ` ${uploadProgress}%`}` : 'Upload to Mux'}
+          </button>
+          {block.muxUploadId && muxStatus !== 'ready' && (
+            <button type="button" disabled={checkingMuxStatus} onClick={() => void checkMuxStatus(block.muxUploadId!)} className="min-h-9 rounded-xl border border-primary/20 bg-white px-3 text-xs font-bold text-primary hover:border-primary disabled:opacity-60">
+              {checkingMuxStatus ? 'Checking…' : 'Refresh status'}
+            </button>
+          )}
+          {block.muxUploadId && (
+            <button type="button" onClick={() => void removeMuxVideo()} className="min-h-9 rounded-xl px-2 text-xs font-bold text-muted-ink hover:bg-white hover:text-red-700">
+              Remove
+            </button>
+          )}
+          </div>
+          {uploading && uploadProgress !== null && (
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/80"><div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${uploadProgress}%` }} /></div>
+          )}
         </div>
-        <input
-          value={block.title}
-          onChange={(e) => onUpdate({ title: e.target.value })}
-          placeholder="Video title"
-          aria-label="Video title"
-          className="min-h-10 rounded-xl border border-border bg-background px-3 text-sm"
-        />
-        <input
-          type="number"
-          min={0}
-          max={600}
-          value={block.durationMinutes ?? ''}
-          onChange={(e) => onUpdate({ durationMinutes: e.target.value ? Number(e.target.value) : undefined })}
-          placeholder="Minutes"
-          aria-label="Video duration minutes"
-          className="min-h-10 rounded-xl border border-border bg-background px-3 text-sm"
-        />
+        {muxPlaybackId ? (
+          <iframe title={block.title || 'Mux video preview'} src={`https://player.mux.com/${encodeURIComponent(muxPlaybackId)}`} allow="accelerometer; gyroscope; autoplay; encrypted-media; picture-in-picture;" allowFullScreen className="aspect-video w-full rounded-xl border border-border bg-black" />
+        ) : videoPreviewSrc ? (
+          <video controls src={videoPreviewSrc} className="aspect-video w-full rounded-xl border border-border bg-black" />
+        ) : null}
+        <div className="grid gap-2 sm:grid-cols-[1fr_9rem]">
+          <div className="sm:col-span-2">
+            <input
+              value={block.url}
+              onChange={(e) => {
+                setLocalPreviewUrl(null);
+                onUpdate({ url: e.target.value });
+              }}
+              placeholder="External HTTPS video URL (fallback)"
+              aria-label="Video URL"
+              className="min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+            />
+            <HttpsSafetyHint url={block.url} />
+          </div>
+          <input
+            value={block.title}
+            onChange={(e) => onUpdate({ title: e.target.value })}
+            placeholder="Video title"
+            aria-label="Video title"
+            className="min-h-10 rounded-xl border border-border bg-background px-3 text-sm"
+          />
+          <input
+            type="number"
+            min={0}
+            max={600}
+            value={block.durationMinutes ?? ''}
+            onChange={(e) => onUpdate({ durationMinutes: e.target.value ? Number(e.target.value) : undefined })}
+            placeholder="Minutes"
+            aria-label="Video duration minutes"
+            className="min-h-10 rounded-xl border border-border bg-background px-3 text-sm"
+          />
+        </div>
       </div>
     );
   }

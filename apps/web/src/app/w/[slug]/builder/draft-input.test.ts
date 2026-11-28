@@ -52,7 +52,7 @@ describe('AI blueprint block conversion', () => {
       },
     );
 
-    expect(blocks.map((b) => b.type)).toEqual(['text', 'cyber_lab', 'code', 'quiz']);
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'cyber_lab']);
     for (const block of blocks) {
       expect(LessonBlockSchema.safeParse(block).success).toBe(true);
     }
@@ -78,13 +78,91 @@ describe('AI blueprint block conversion', () => {
       },
     );
 
-    expect(blocks.map((b) => b.type)).toEqual(['text', 'notebook', 'quiz']);
-    const quiz = blocks.find((b) => b.type === 'quiz');
-    expect(quiz).toMatchObject({
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'notebook']);
+    expect(UnitDraftPayloadSchema.safeParse({ blocks }).success).toBe(true);
+  });
+
+  it('builds a quiz block (never a code block) when unit.kind is QUIZ even if starterCode is present', () => {
+    const blocks = buildAiUnitBlocks(
+      {
+        title: 'Module 3: Zero Trust',
+        summary: 'Verify identity boundaries.',
+        lessonHtml: '<p>Module notes</p>',
+        quizQuestion: 'What does mTLS verify?',
+        quizChoices: ['Both client and server certificates', 'Only DNS records'],
+        correctChoiceIndex: 0,
+        starterCode: 'print("should not turn QUIZ into code")',
+        language: 'python',
+      },
+      {
+        title: 'Checkpoint Quiz',
+        kind: 'QUIZ',
+        objective: 'Check mTLS understanding.',
+        estimatedMinutes: 10,
+        recommendedRuntime: 'none',
+      },
+    );
+
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'quiz']);
+    expect(blocks.some((b) => b.type === 'code')).toBe(false);
+    expect(UnitDraftPayloadSchema.safeParse({ blocks }).success).toBe(true);
+  });
+
+  it('prefers per-unit lessonHtml, starterCode, quizQuestion, and language over module-level clones', () => {
+    const codeBlocks = buildAiUnitBlocks(
+      {
+        title: 'Module 4',
+        summary: 'Module summary',
+        lessonHtml: '<p>Module HTML</p>',
+        starterCode: 'print("module")',
+        language: 'python',
+        quizQuestion: 'Module question?',
+        quizChoices: ['M1', 'M2'],
+      },
+      {
+        title: 'TypeScript API Handler',
+        kind: 'CODE',
+        objective: 'Write typed validator.',
+        estimatedMinutes: 20,
+        recommendedRuntime: 'onlinecompiler',
+        lessonHtml: '<p>Unit-specific TypeScript lesson</p>',
+        starterCode: 'export function validate() { return true; }',
+        language: 'typescript',
+      },
+    );
+
+    expect(codeBlocks[0]).toMatchObject({ type: 'text', html: '<p>Unit-specific TypeScript lesson</p>' });
+    expect(codeBlocks[1]).toMatchObject({
+      type: 'code',
+      language: 'typescript',
+      starterCode: 'export function validate() { return true; }',
+    });
+
+    const quizBlocks = buildAiUnitBlocks(
+      {
+        title: 'Module 4',
+        summary: 'Module summary',
+        quizQuestion: 'Module question?',
+        quizChoices: ['M1', 'M2'],
+        starterCode: 'print("module")',
+      },
+      {
+        title: 'Unit Quiz',
+        kind: 'QUIZ',
+        objective: 'Check unit mastery.',
+        estimatedMinutes: 5,
+        recommendedRuntime: 'none',
+        quizQuestion: 'Unit-specific question?',
+        quizChoices: ['U1', 'U2'],
+        correctChoiceIndex: 1,
+      },
+    );
+
+    expect(quizBlocks[1]).toMatchObject({
       type: 'quiz',
-      choices: ['Only one choice', 'Option A'],
+      question: 'Unit-specific question?',
+      choices: ['U1', 'U2'],
       correctIndex: 1,
     });
-    expect(UnitDraftPayloadSchema.safeParse({ blocks }).success).toBe(true);
   });
 });

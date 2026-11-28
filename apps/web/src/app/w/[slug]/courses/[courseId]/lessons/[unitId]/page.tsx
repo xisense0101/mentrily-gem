@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import {
   UnitDraftPayloadSchema,
+  canonicalizeUnitComposition,
   normalizeUnitContentToBlocks,
   type LessonBlock,
 } from '@mentrily/contracts';
@@ -19,18 +20,18 @@ function blocksForUnit(unit: {
   blocks?: LessonBlock[];
   draftBlocks?: LessonBlock[];
 }): LessonBlock[] {
-  if (unit.draftBlocks !== undefined) return unit.draftBlocks;
+  if (unit.draftBlocks !== undefined) return canonicalizeUnitComposition(unit.draftBlocks, unit.kind);
   if (unit.draftContent !== null) {
     const staged = UnitDraftPayloadSchema.safeParse(unit.draftContent);
-    return staged.success
+    return canonicalizeUnitComposition(staged.success
       ? staged.data.blocks
-      : normalizeUnitContentToBlocks(unit.kind as never, unit.draftContent);
+      : normalizeUnitContentToBlocks(unit.kind as never, unit.draftContent), unit.kind);
   }
-  if (unit.blocks !== undefined) return unit.blocks;
+  if (unit.blocks !== undefined) return canonicalizeUnitComposition(unit.blocks, unit.kind);
   const live = UnitDraftPayloadSchema.safeParse(unit.content);
-  return live.success
+  return canonicalizeUnitComposition(live.success
     ? live.data.blocks
-    : normalizeUnitContentToBlocks(unit.kind as never, unit.content);
+    : normalizeUnitContentToBlocks(unit.kind as never, unit.content), unit.kind);
 }
 
 export default async function LessonStudioPage({
@@ -62,6 +63,15 @@ export default async function LessonStudioPage({
         initialMinutes={unit.estimatedMinutes}
         initialBlocks={blocksForUnit(unit)}
         initialStatus={unit.status}
+        curriculum={course.modules.map((module) => ({
+          id: module.id,
+          title: module.title,
+          units: module.units.map((item) => ({
+            id: item.id,
+            title: item.title,
+            status: item.status,
+          })),
+        }))}
       />
     </AppShell>
   );

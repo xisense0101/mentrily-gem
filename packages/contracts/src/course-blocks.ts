@@ -153,6 +153,10 @@ export const VideoBlockSchema = z.object({
   url: OptionalExternalHttpsUrlSchema,
   title: z.string().max(240).default(''),
   durationMinutes: z.number().finite().min(0).max(600).optional(),
+  muxUploadId: z.string().trim().max(160).optional(),
+  muxAssetId: z.string().trim().max(160).optional(),
+  muxPlaybackId: z.string().trim().max(160).optional(),
+  muxStatus: z.enum(['uploading', 'processing', 'ready', 'errored']).optional(),
 });
 
 export const PdfBlockSchema = z.object({
@@ -187,12 +191,26 @@ export const ResourceBlockSchema = z.object({
   storagePath: StoragePathSchema,
 });
 
+export const LessonCodeTestCaseSchema = z.object({
+  id: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(120),
+  stdin: z.string().max(50_000).default(''),
+  expectedStdout: z.string().max(10_000).default(''),
+  hidden: z.boolean().default(false),
+  weight: z.number().int().min(1).max(100).default(1),
+});
+export type LessonCodeTestCase = z.infer<typeof LessonCodeTestCaseSchema>;
+
 export const CodeBlockSchema = z.object({
   id: BlockIdSchema,
   type: z.literal('code'),
   language: z.string().trim().min(1).max(40).default('python'),
   starterCode: z.string().max(40_000).default(''),
   expectedStdout: z.string().max(10_000).default(''),
+  testCases: z
+    .array(LessonCodeTestCaseSchema)
+    .max(30)
+    .optional(),
 });
 
 export const WebBlockSchema = z.object({
@@ -272,6 +290,15 @@ export const ReferralBlockSchema = z.object({
   sharePrompt: z.string().max(600).default(''),
 });
 
+export const LiveSessionBlockSchema = z.object({
+  id: BlockIdSchema,
+  type: z.literal('live_session'),
+  roomId: z.string().trim().min(1).max(64).default('cohort-live-room'),
+  title: z.string().max(240).default('Live Cohort Session'),
+  mode: z.enum(['hr_interview', 'cohort_breakout', 'webinar_10k']).default('cohort_breakout'),
+  replayUrl: OptionalExternalHttpsUrlSchema,
+});
+
 export const LessonBlockTypeSchema = z.enum([
   'text',
   'image',
@@ -291,6 +318,7 @@ export const LessonBlockTypeSchema = z.enum([
   'whiteboard',
   'upsell',
   'referral',
+  'live_session',
 ]);
 export type LessonBlockType = z.infer<typeof LessonBlockTypeSchema>;
 
@@ -313,8 +341,60 @@ export const LessonBlockSchema = z.discriminatedUnion('type', [
   WhiteboardBlockSchema,
   UpsellBlockSchema,
   ReferralBlockSchema,
+  LiveSessionBlockSchema,
 ]);
 export type LessonBlock = z.infer<typeof LessonBlockSchema>;
+
+/** Blocks which own the learner's answer/workspace pane. A unit may contain at most one. */
+export const RESPONSE_BLOCK_TYPES = [
+  'quiz',
+  'open_ended',
+  'code',
+  'web',
+  'notebook',
+  'cyber_lab',
+  'ai_lab',
+] as const satisfies readonly LessonBlockType[];
+
+export type ResponseBlockType = (typeof RESPONSE_BLOCK_TYPES)[number];
+
+export function isResponseBlockType(type: LessonBlockType): type is ResponseBlockType {
+  return (RESPONSE_BLOCK_TYPES as readonly LessonBlockType[]).includes(type);
+}
+
+export function getResponseBlock(blocks: readonly LessonBlock[]): LessonBlock | undefined {
+  return blocks.find((block) => isResponseBlockType(block.type));
+}
+
+export function getResponseBlocks(blocks: readonly LessonBlock[]): LessonBlock[] {
+  return blocks.filter((block) => isResponseBlockType(block.type));
+}
+
+export function hasValidUnitComposition(blocks: readonly LessonBlock[]): boolean {
+  return getResponseBlocks(blocks).length <= 1;
+}
+
+/** Migrates legacy multi-workspace units by retaining the response matching the stored unit kind. */
+export function canonicalizeUnitComposition(
+  blocks: readonly LessonBlock[],
+  kind?: UnitKind | string,
+): LessonBlock[] {
+  const responses = getResponseBlocks(blocks);
+  if (responses.length <= 1) return blocks.map((block) => ({ ...block }));
+
+  const preferredTypes: Partial<Record<UnitKind, readonly LessonBlockType[]>> = {
+    QUIZ: ['quiz', 'open_ended'],
+    CODE: ['code', 'web'],
+    NOTEBOOK: ['notebook'],
+    CYBER_LAB: ['cyber_lab'],
+    AI_LAB: ['ai_lab'],
+  };
+  const preferred = preferredTypes[kind as UnitKind] ?? [];
+  const selected = responses.find((block) => preferred.includes(block.type)) ?? responses[0];
+  return blocks
+    .filter((block) => !isResponseBlockType(block.type) || block.id === selected?.id)
+    .map((block) => ({ ...block }));
+}
 
 export const MAX_UNIT_DRAFT_BYTES = 262_144;
 const utf8Encoder = new TextEncoder();
@@ -326,6 +406,10 @@ export const UnitDraftPayloadSchema = z
   .refine(
     (payload) => utf8Encoder.encode(JSON.stringify(payload)).length <= MAX_UNIT_DRAFT_BYTES,
     `Unit draft payload must not exceed ${MAX_UNIT_DRAFT_BYTES} bytes (256 KB)`,
+  )
+  .refine(
+    (payload) => hasValidUnitComposition(payload.blocks),
+    'A unit can contain only one response workspace (quiz, written answer, coding, web, notebook, cyber lab, or AI lab)',
   );
 export type UnitDraftPayload = z.infer<typeof UnitDraftPayloadSchema>;
 
@@ -358,6 +442,7 @@ export const PALETTE_BLOCK_CATALOG: Record<PaletteBlockCategory, readonly Palett
     { type: 'ai_lab', category: 'interactive', label: 'AI GPU', description: 'GPU training sandbox' },
     { type: 'notebook', category: 'interactive', label: 'Notebook', description: 'Browser Python notebook' },
     { type: 'whiteboard', category: 'interactive', label: 'Whiteboard', description: 'Interactive diagram canvas' },
+    { type: 'live_session', category: 'interactive', label: 'Live Session', description: 'LiveKit classroom, interview, or webinar stage' },
   ],
   marketing: [
     { type: 'upsell', category: 'marketing', label: 'Upsell', description: 'Next-course promotion card' },
@@ -413,6 +498,8 @@ export function createDefaultBlock(type: LessonBlockType, id = generateBlockId()
       return { id, type: 'upsell', headline: '', ctaLabel: 'Explore Course' };
     case 'referral':
       return { id, type: 'referral', rewardText: '', sharePrompt: '' };
+    case 'live_session':
+      return { id, type: 'live_session', roomId: 'cohort-live-room', title: 'Live Cohort Session', mode: 'cohort_breakout', replayUrl: '' };
   }
 }
 
@@ -561,6 +648,12 @@ export function sanitizeBlocksForLearner(blocks: readonly LessonBlock[]): Lesson
       const { correctIndex: _omitted, correctIndexes: _omittedMany, choices, ...rest } = block;
       return { ...rest, choices: [...choices] };
     }
+    if (block.type === 'code') {
+      return {
+        ...block,
+        testCases: block.testCases?.filter((testCase) => !testCase.hidden).map((testCase) => ({ ...testCase })),
+      };
+    }
     return { ...block };
   });
 }
@@ -617,16 +710,19 @@ export function deriveUnitKindFromBlocks(
   return { kind: 'TEXT', executionProvider: 'none' };
 }
 
-export const UnitExperienceProfileSchema = z.enum(['READING', 'MCQ', 'MULTI_SELECT', 'CODING', 'WEB', 'DESCRIPTIVE', 'NOTEBOOK']);
+export const UnitExperienceProfileSchema = z.enum(['READING', 'MCQ', 'MULTI_SELECT', 'CODING', 'WEB', 'DESCRIPTIVE', 'NOTEBOOK', 'CYBER_LAB', 'AI_LAB']);
 export type UnitExperienceProfile = z.infer<typeof UnitExperienceProfileSchema>;
 
 /** Selects the learner workspace while keeping the ordered block document as the source of truth. */
 export function deriveUnitExperienceProfile(blocks: readonly LessonBlock[]): UnitExperienceProfile {
-  if (blocks.some((block) => block.type === 'web')) return 'WEB';
-  if (blocks.some((block) => block.type === 'notebook')) return 'NOTEBOOK';
-  if (blocks.some((block) => block.type === 'code')) return 'CODING';
-  const quiz = blocks.find((block): block is Extract<LessonBlock, { type: 'quiz' }> => block.type === 'quiz');
-  if (quiz) return quiz.selectionMode === 'multiple' ? 'MULTI_SELECT' : 'MCQ';
-  if (blocks.some((block) => block.type === 'open_ended')) return 'DESCRIPTIVE';
+  const response = getResponseBlock(blocks);
+  if (!response) return 'READING';
+  if (response.type === 'web') return 'WEB';
+  if (response.type === 'notebook') return 'NOTEBOOK';
+  if (response.type === 'code') return 'CODING';
+  if (response.type === 'quiz') return response.selectionMode === 'multiple' ? 'MULTI_SELECT' : 'MCQ';
+  if (response.type === 'open_ended') return 'DESCRIPTIVE';
+  if (response.type === 'cyber_lab') return 'CYBER_LAB';
+  if (response.type === 'ai_lab') return 'AI_LAB';
   return 'READING';
 }

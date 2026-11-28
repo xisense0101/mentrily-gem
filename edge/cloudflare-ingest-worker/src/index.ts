@@ -5,6 +5,7 @@ export interface EdgeEnv {
     get(key: string): Promise<string | null>;
   };
   APP_ORIGIN?: string;
+  EDGE_PROXY_SECRET?: string;
 }
 
 const SENSITIVE_QUERY_KEYS = new Set(['token', 'token_hash', 'code', 'state', 'access_token', 'refresh_token']);
@@ -89,8 +90,13 @@ export async function handleEdgeRequest(
   // Prevent untrusted external clients from spoofing internal tenant headers.
   forwardedHeaders.delete('x-mentrily-tenant-config');
   forwardedHeaders.delete('x-mentrily-edge-host');
+  forwardedHeaders.delete('x-mentrily-edge-secret');
   if (tenantMapping) {
     forwardedHeaders.set('x-mentrily-tenant-config', tenantMapping);
+  }
+  forwardedHeaders.set('x-forwarded-host', host);
+  if (env.EDGE_PROXY_SECRET) {
+    forwardedHeaders.set('x-mentrily-edge-secret', env.EDGE_PROXY_SECRET);
   }
 
   if (env.APP_ORIGIN) {

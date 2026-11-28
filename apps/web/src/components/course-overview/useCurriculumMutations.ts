@@ -16,6 +16,7 @@ import {
   addUnitAction,
   deleteModuleAction,
   deleteUnitAction,
+  duplicateUnitAction,
   publishCourseAction,
   renameModuleAction,
   reorderModulesAction,
@@ -305,6 +306,38 @@ export function useCurriculumMutations({
     router.refresh();
   };
 
+  const duplicateUnit = async (moduleId: string, unitId: string): Promise<void> => {
+    const sourceModule = modulesRef.current.find((mod) => mod.id === moduleId);
+    const source = sourceModule?.units.find((unit) => unit.id === unitId);
+    if (!source) return;
+    if (localPreview) {
+      const cloneBlocks = (source.draftBlocks ?? source.blocks).map((block) => ({
+        ...structuredClone(block),
+        id: globalThis.crypto?.randomUUID?.() ?? `preview-block-copy-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      }));
+      const copy: CourseUnit = {
+        ...structuredClone(source),
+        id: globalThis.crypto?.randomUUID?.() ?? `preview-unit-copy-${Date.now()}`,
+        title: `${source.title} (copy)`.slice(0, 160),
+        status: 'draft',
+        position: sourceModule?.units.length ?? 0,
+        blocks: cloneBlocks,
+        draftBlocks: cloneBlocks,
+        content: { blocks: cloneBlocks },
+        draftContent: { blocks: cloneBlocks },
+      };
+      commitModules(modulesRef.current.map((mod) => mod.id === moduleId ? { ...mod, units: [...mod.units, copy] } : mod));
+      toast.success('Lesson duplicated in preview.');
+      return;
+    }
+    setBusy(true);
+    const res = await duplicateUnitAction({ workspaceSlug, courseId: course.id, unitId });
+    setBusy(false);
+    if (res.error) return void toast.error(res.error);
+    toast.success(res.success ?? 'Lesson duplicated.');
+    router.refresh();
+  };
+
   const saveDistribution = async (
     visibility: CourseSummary['visibility'],
     priceDollars: string,
@@ -372,6 +405,7 @@ export function useCurriculumMutations({
     addUnit,
     moveUnitWithinModule,
     deleteUnit,
+    duplicateUnit,
     saveDistribution,
     publishCourse,
   };

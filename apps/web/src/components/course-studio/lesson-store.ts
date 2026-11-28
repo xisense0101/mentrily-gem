@@ -1,5 +1,10 @@
 import { create } from 'zustand';
-import { createDefaultBlock, type LessonBlock, type LessonBlockType } from '@mentrily/contracts';
+import {
+  createDefaultBlock,
+  isResponseBlockType,
+  type LessonBlock,
+  type LessonBlockType,
+} from '@mentrily/contracts';
 
 export type LessonSaveStatus = 'saved' | 'saving' | 'dirty' | 'error';
 
@@ -37,6 +42,7 @@ export interface LessonStudioState {
   setTitle: (title: string) => void;
   setMinutes: (minutes: number) => void;
   insertBlockAt: (blockType: LessonBlockType, index: number) => void;
+  replaceResponseBlock: (blockType: LessonBlockType) => void;
   reorderBlocks: (fromIndex: number, toIndex: number) => void;
   updateBlock: (block: LessonBlock) => void;
   duplicateBlock: (index: number) => void;
@@ -145,9 +151,36 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
   insertBlockAt: (blockType, index) => {
     const newBlock = createDefaultBlock(blockType);
     set((state) => {
+      if (
+        isResponseBlockType(blockType) &&
+        state.blocks.some((block) => isResponseBlockType(block.type))
+      ) {
+        return state;
+      }
       const clampedIndex = Math.max(0, Math.min(state.blocks.length, Math.trunc(index)));
       const nextBlocks = [...state.blocks];
       nextBlocks.splice(clampedIndex, 0, newBlock);
+      return {
+        blocks: nextBlocks,
+        history: pushSnapshot(state.history, state),
+        lastEditMeta: null,
+        saveGeneration: state.saveGeneration + 1,
+        saveStatus: 'dirty',
+      };
+    });
+  },
+
+  replaceResponseBlock: (blockType) => {
+    if (!isResponseBlockType(blockType)) return;
+    const replacement = createDefaultBlock(blockType);
+    set((state) => {
+      const existingIndex = state.blocks.findIndex((block) => isResponseBlockType(block.type));
+      const nextBlocks = state.blocks.filter((block) => !isResponseBlockType(block.type));
+      nextBlocks.splice(
+        existingIndex < 0 ? nextBlocks.length : Math.min(existingIndex, nextBlocks.length),
+        0,
+        replacement,
+      );
       return {
         blocks: nextBlocks,
         history: pushSnapshot(state.history, state),
@@ -205,6 +238,7 @@ export const useLessonStudioStore = create<LessonStudioState>((set, get) => ({
     set((state) => {
       const source = state.blocks[index];
       if (!source) return state;
+      if (isResponseBlockType(source.type)) return state;
       const freshId = createDefaultBlock(source.type).id;
       const duplicated = { ...cloneBlock(source), id: freshId } as LessonBlock;
       const nextBlocks = [...state.blocks];

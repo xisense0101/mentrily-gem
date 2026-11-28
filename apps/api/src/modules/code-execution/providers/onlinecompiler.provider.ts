@@ -70,6 +70,39 @@ function isAllowedProviderUrl(rawUrl: string): boolean {
   }
 }
 
+function mapToOnlineCompilerTests(testCases: RunTestSuiteRequest['testCases']) {
+  return testCases.map((tc) => ({
+    name: tc.name,
+    input: tc.stdin,
+    expected_output: tc.expectedStdout,
+    checker: 'trim' as const,
+    hidden: tc.hidden,
+    weight: tc.weight,
+  }));
+}
+
+function buildTestSuitePayload(compiler: string, request: RunTestSuiteRequest) {
+  const hasFiles = Boolean(request.files && request.files.length > 0);
+  const canUseSuitePreset = Boolean(request.suitePreset && request.suitePreset !== 'postgres' && hasFiles);
+
+  if (canUseSuitePreset) {
+    return {
+      compiler,
+      files: request.files,
+      suite: { preset: request.suitePreset },
+      time_limit: request.timeLimitSeconds,
+    };
+  }
+
+  return {
+    compiler,
+    ...(request.code !== undefined ? { code: request.code } : {}),
+    ...(hasFiles ? { files: request.files } : {}),
+    tests: mapToOnlineCompilerTests(request.testCases),
+    time_limit: request.timeLimitSeconds,
+  };
+}
+
 @Injectable()
 export class OnlineCompilerCodeExecutionProvider implements CodeExecutionStrategy {
   readonly providerName = 'onlinecompiler' as const;
@@ -160,21 +193,7 @@ export class OnlineCompilerCodeExecutionProvider implements CodeExecutionStrateg
           'Content-Type': 'application/json',
           Authorization: apiKey,
         },
-        body: JSON.stringify({
-          compiler,
-          code: request.code,
-          files: request.files,
-          suite: request.suitePreset ? { preset: request.suitePreset } : undefined,
-          tests: request.testCases.map((tc) => ({
-            name: tc.name,
-            input: tc.stdin,
-            expected_output: tc.expectedStdout,
-            checker: 'trim',
-            hidden: tc.hidden,
-            weight: tc.weight,
-          })),
-          time_limit: request.timeLimitSeconds,
-        }),
+        body: JSON.stringify(buildTestSuitePayload(compiler, request)),
         signal: AbortSignal.timeout((request.timeLimitSeconds + 8) * 1000),
       });
 

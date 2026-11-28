@@ -2,7 +2,11 @@ import 'server-only';
 import type { MarketplaceCourseItem } from '@/components/marketplace/MarketplaceSplitWorkbench';
 import type { EditorialIllustrationName } from '@/components/illustrations/EditorialIllustration';
 import { createSupabaseServerClient, getSupabaseConfig } from '@/lib/supabase/server';
-import { isValidCourseAssetPath, signCourseThumbnailUrls } from './storage-urls.server';
+import {
+  isValidCourseAssetPath,
+  loadPublicMarketplaceCourses,
+  signCourseThumbnailUrls,
+} from './storage-urls.server';
 
 const CATEGORY_META: Record<
   string,
@@ -65,7 +69,36 @@ function formatPriceLabel(priceCents: number): string {
   return `$${(priceCents / 100).toFixed(priceCents % 100 === 0 ? 0 : 2)}`;
 }
 
-/** Reads authenticated RLS-scoped published marketplace courses cleanly and merges before showcase tracks. */
+function toMarketplaceCourseItem(input: {
+  id: string;
+  slug: string;
+  title: string;
+  category: string;
+  priceCents: number;
+  organizationName: string;
+  organizationSlug: string;
+  thumbnailUrl?: string;
+}): MarketplaceCourseItem {
+  const meta = CATEGORY_META[input.category] ?? CATEGORY_META.general!;
+  return {
+    courseId: input.id,
+    slug: input.slug,
+    title: input.title,
+    category: meta.label,
+    priceCents: input.priceCents,
+    priceLabel: formatPriceLabel(input.priceCents),
+    creator: input.organizationName,
+    vendorConnectAccountId: `acct_${input.organizationSlug.replace(/[^a-z0-9]/g, '_')}`,
+    href: `/w/${input.organizationSlug}/courses/${input.id}`,
+    ...(input.thumbnailUrl ? { thumbnailUrl: input.thumbnailUrl } : {}),
+    illustration: meta.illustration,
+    accent: meta.accent,
+    stack: meta.stack,
+    tint: meta.tint,
+  };
+}
+
+/** Reads published marketplace courses for both unauthenticated visitors and authenticated learners. */
 export async function loadLiveMarketplaceListings(
   fallbackListings: MarketplaceCourseItem[],
 ): Promise<MarketplaceCourseItem[]> {
@@ -77,7 +110,20 @@ export async function loadLiveMarketplaceListings(
     const supabase = await createSupabaseServerClient();
     const { data: authData } = await supabase.auth.getUser();
     if (!authData.user) {
-      return fallbackListings;
+      const publicCourses = await loadPublicMarketplaceCourses(12);
+      if (publicCourses.length === 0) {
+        return fallbackListings;
+      }
+
+      const seenSlugs = new Set<string>();
+      const publicItems: MarketplaceCourseItem[] = [];
+      for (const course of publicCourses) {
+        if (seenSlugs.has(course.slug)) continue;
+        seenSlugs.add(course.slug);
+        publicItems.push(toMarketplaceCourseItem(course));
+      }
+
+      return [...publicItems, ...fallbackListings.filter((item) => !seenSlugs.has(item.slug))];
     }
 
     const { data, error } = await supabase
@@ -122,23 +168,18 @@ export async function loadLiveMarketplaceListings(
       if (!id || !slug || !title || seenSlugs.has(slug)) continue;
       seenSlugs.add(slug);
 
-      const meta = CATEGORY_META[categoryKey] ?? CATEGORY_META.general!;
-      liveItems.push({
-        courseId: id,
-        slug,
-        title,
-        category: meta.label,
-        priceCents,
-        priceLabel: formatPriceLabel(priceCents),
-        creator: orgName,
-        vendorConnectAccountId: `acct_${orgSlug.replace(/[^a-z0-9]/g, '_')}`,
-        href: `/w/${orgSlug}/courses/${id}`,
-        ...(thumbnailUrl ? { thumbnailUrl } : {}),
-        illustration: meta.illustration,
-        accent: meta.accent,
-        stack: meta.stack,
-        tint: meta.tint,
-      });
+      liveItems.push(
+        toMarketplaceCourseItem({
+          id,
+          slug,
+          title,
+          category: categoryKey,
+          priceCents,
+          organizationName: orgName,
+          organizationSlug: orgSlug,
+          ...(thumbnailUrl ? { thumbnailUrl } : {}),
+        }),
+      );
     }
 
     return [...liveItems, ...fallbackListings.filter((item) => !seenSlugs.has(item.slug))];

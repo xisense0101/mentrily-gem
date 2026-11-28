@@ -3,6 +3,7 @@
 import { useId } from 'react';
 import { addCollection, buildIcon, getIcon, Icon, type IconProps } from '@iconify/react';
 import collections from './iconify-collections.json';
+import plumpColor from '@iconify-json/streamline-plump-color/icons.json';
 
 let initialized = false;
 function ensureOfflineCollections() {
@@ -12,6 +13,7 @@ function ensureOfflineCollections() {
   addCollection(collections.logos);
   addCollection(collections.skills);
   addCollection(collections.freehand);
+  addCollection(plumpColor);
   initialized = true;
 }
 

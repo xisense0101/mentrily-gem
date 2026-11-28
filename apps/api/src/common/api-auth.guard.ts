@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   CanActivate,
   ExecutionContext,
@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { getSupabaseAdminClient } from './supabase-admin.js';
+export { assertPrincipalScope } from './tenant-access.js';
 
 export const IS_PUBLIC_KEY = 'mentrily_is_public';
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
@@ -19,6 +20,8 @@ export interface RequestPrincipal {
   role?: string;
   orgId?: string;
   workspaceRole?: string;
+  scopes?: string[];
+  mentrilyOrgs?: Array<{ org_id: string; role: string }>;
   isDevPreview?: boolean;
 }
 
@@ -43,22 +46,60 @@ export function verifyBearerJwt(token: string, secret: string): RequestPrincipal
       role?: string;
       org_id?: string;
       workspace_role?: string;
+      mentrily_orgs?: Array<{ org_id?: string; role?: string }>;
       exp?: number;
     };
     const nowSec = Math.floor(Date.now() / 1000);
     if (!claims.sub || typeof claims.exp !== 'number' || claims.exp <= 0 || nowSec > claims.exp) {
       return null;
     }
+    const mentrilyOrgs = Array.isArray(claims.mentrily_orgs)
+      ? claims.mentrily_orgs
+          .filter((item): item is { org_id: string; role: string } => Boolean(item?.org_id && item?.role))
+      : undefined;
+
     return {
       sub: claims.sub,
       ...(typeof claims.aud === 'string' ? { aud: claims.aud } : {}),
       ...(typeof claims.role === 'string' ? { role: claims.role } : {}),
       ...(typeof claims.org_id === 'string' ? { orgId: claims.org_id } : {}),
       ...(typeof claims.workspace_role === 'string' ? { workspaceRole: claims.workspace_role } : {}),
+      ...(mentrilyOrgs && mentrilyOrgs.length > 0 ? { mentrilyOrgs } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Verifies an organization-scoped `mnt_live_*` API key against `workspace_api_keys`. */
+export async function verifyScopedApiKeyCredential(rawKey: string): Promise<RequestPrincipal | null> {
+  const trimmed = rawKey.trim();
+  if (!trimmed.startsWith('mnt_live_')) return null;
+
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const keyHash = createHash('sha256').update(trimmed).digest('hex');
+  const { data, error } = await admin
+    .from('workspace_api_keys')
+    .select('id, organization_id, scopes, created_by')
+    .eq('key_hash', keyHash)
+    .is('revoked_at', null)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  const scopes = Array.isArray(data.scopes) ? (data.scopes as string[]) : [];
+  const workspaceRole = scopes.some((scope) => scope === 'admin' || scope === '*')
+    ? 'admin'
+    : 'api_key';
+  return {
+    sub: String(data.created_by ?? `api-key:${data.id}`),
+    role: 'api_key',
+    orgId: String(data.organization_id),
+    workspaceRole,
+    scopes,
+  };
 }
 
 @Injectable()
@@ -84,9 +125,30 @@ export class ApiAuthGuard implements CanActivate {
 
     const rawAuth = req.headers?.authorization;
     const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+    const rawApiKey = req.headers?.['x-api-key'];
+    const apiKeyHeader = Array.isArray(rawApiKey) ? rawApiKey[0] : rawApiKey;
+
+    if (typeof apiKeyHeader === 'string' && apiKeyHeader.trim().startsWith('mnt_live_')) {
+      return verifyScopedApiKeyCredential(apiKeyHeader).then((principal) => {
+        if (!principal) {
+          throw new UnauthorizedException('Invalid API key');
+        }
+        req.principal = principal;
+        return true;
+      });
+    }
 
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice('Bearer '.length).trim();
+      if (token.startsWith('mnt_live_')) {
+        return verifyScopedApiKeyCredential(token).then((principal) => {
+          if (!principal) {
+            throw new UnauthorizedException('Invalid API key');
+          }
+          req.principal = principal;
+          return true;
+        });
+      }
       const internalSecret = process.env.MENTRILY_INTERNAL_API_SECRET;
       if (internalSecret) {
         const a = Buffer.from(token, 'utf8');
@@ -105,6 +167,7 @@ export class ApiAuthGuard implements CanActivate {
           if (verified.role) nextPrincipal.role = verified.role;
           if (verified.orgId) nextPrincipal.orgId = verified.orgId;
           if (verified.workspaceRole) nextPrincipal.workspaceRole = verified.workspaceRole;
+          if (verified.mentrilyOrgs) nextPrincipal.mentrilyOrgs = verified.mentrilyOrgs;
           req.principal = nextPrincipal;
           return true;
         }

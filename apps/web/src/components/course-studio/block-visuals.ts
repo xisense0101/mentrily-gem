@@ -91,6 +91,11 @@ export const BLOCK_VISUAL: Record<LessonBlockType, { icon: string; caption: stri
     caption: 'Share',
     toneClass: 'bg-[#fff0e9] text-[#b44524]',
   },
+  live_session: {
+    icon: 'streamline-plump-color:camera-video-flat',
+    caption: 'Live Stage',
+    toneClass: 'bg-[#f3e9ff] text-[#5d22bd]',
+  },
 };
 
 const ALL_ENTRIES_MAP = new Map<LessonBlockType, PaletteBlockCatalogEntry>(
@@ -112,16 +117,16 @@ export const STUDIO_PALETTE_GROUPS: ReadonlyArray<{
   readonly entries: readonly PaletteBlockCatalogEntry[];
 }> = [
   {
-    title: 'Content',
+    title: 'Lesson content · left pane',
     entries: pickEntries(['text', 'image', 'video', 'pdf', 'audio', 'banner', 'resource', 'embed']),
   },
   {
-    title: 'Educational Tools',
-    entries: pickEntries(['quiz', 'open_ended', 'code', 'web', 'whiteboard']),
+    title: 'Response workspace · choose one',
+    entries: pickEntries(['quiz', 'open_ended', 'code', 'web', 'notebook', 'cyber_lab', 'ai_lab']),
   },
   {
-    title: 'Labs & Advanced',
-    entries: pickEntries(['cyber_lab', 'ai_lab', 'notebook']),
+    title: 'Interactive lesson content',
+    entries: pickEntries(['whiteboard']),
   },
   {
     title: 'Marketing Tools',

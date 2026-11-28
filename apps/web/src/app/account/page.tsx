@@ -2,10 +2,13 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { ArrowRightIcon } from '@phosphor-icons/react/dist/ssr/ArrowRight';
 import { BuildingsIcon } from '@phosphor-icons/react/dist/ssr/Buildings';
+import { SignOutIcon } from '@phosphor-icons/react/dist/ssr/SignOut';
+import { signOutAction } from '@/app/sign-in/actions';
 import { AppShell } from '@/components/shell/AppShell';
 import { EditorialIllustration, type EditorialIllustrationName } from '@/components/illustrations/EditorialIllustration';
 import { AppIcon } from '@/components/icons/AppIcon';
 import { getWorkspaceDirectory } from '@/lib/workspace-directory.server';
+import { AccountRecoveryPanel } from './AccountRecoveryPanel';
 import { CreateWorkspaceForm } from './CreateWorkspaceForm';
 
 const WORKSPACE_VISUALS: Record<string, { illustration: EditorialIllustrationName; cardBg: string }> = {
@@ -15,15 +18,24 @@ const WORKSPACE_VISUALS: Record<string, { illustration: EditorialIllustrationNam
   enterprise: { illustration: 'hire', cardBg: 'bg-accent-lavender/65' },
 };
 
-export default async function AccountDirectoryPage() {
-  const directory = await getWorkspaceDirectory();
+export default async function AccountDirectoryPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ recovery?: string }>;
+}) {
+  const [directory, resolvedSearchParams] = await Promise.all([
+    getWorkspaceDirectory(),
+    searchParams,
+  ]);
   if (directory.mode === 'unauthenticated') redirect('/sign-in?next=/account');
   if (directory.mode === 'unconfigured') redirect('/sign-in?error=auth_unconfigured');
   const { workspaces } = directory;
+  const isRecovery = resolvedSearchParams.recovery === '1';
 
   if (workspaces.length === 0) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center px-6 py-10">
+      <main className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center gap-6 px-6 py-10">
+        {isRecovery && <AccountRecoveryPanel />}
         <section className="glass-card grid gap-8 p-6 sm:p-8 md:grid-cols-[0.9fr_1.1fr] md:items-center">
           <div className="flex flex-col items-center text-center md:items-start md:text-left">
             <EditorialIllustration name="collaboration" className="h-44 w-auto" />
@@ -32,12 +44,23 @@ export default async function AccountDirectoryPage() {
               Your account is signed in cleanly. Provision your first Mentrily workspace here with Postgres RLS seat
               isolation, or return home while waiting for a team invitation.
             </p>
-            <Link
-              href="/"
-              className="mt-5 inline-flex min-h-11 items-center rounded-xl border border-border bg-surface px-4 text-xs font-bold text-foreground"
-            >
-              Return home
-            </Link>
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <Link
+                href="/"
+                className="inline-flex min-h-11 items-center rounded-xl border border-border bg-surface px-4 text-xs font-bold text-foreground"
+              >
+                Return home
+              </Link>
+              <form action={signOutAction}>
+                <button
+                  type="submit"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-surface px-4 text-xs font-bold text-foreground transition hover:bg-surface-muted"
+                >
+                  <SignOutIcon weight="duotone" className="size-4 text-accent-warm" />
+                  Sign out
+                </button>
+              </form>
+            </div>
           </div>
 
           <div className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
@@ -54,6 +77,7 @@ export default async function AccountDirectoryPage() {
   return (
     <AppShell workspace={workspaces[0]!} workspaces={workspaces}>
       <div className="space-y-6">
+        {isRecovery && <AccountRecoveryPanel />}
         <div className="glass-card grid gap-6 p-6 sm:p-8 md:grid-cols-[1fr_auto] md:items-center">
           <div className="min-w-0">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-lavender px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-primary">

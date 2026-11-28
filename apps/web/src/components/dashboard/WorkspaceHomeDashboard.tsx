@@ -25,6 +25,9 @@ export interface WorkspaceDashboardCourseItem {
   status: string;
   visibility: string;
   category?: string;
+  thumbnailUrl?: string | null;
+  moduleCount?: number;
+  unitCount?: number;
 }
 
 interface WorkspaceHomeDashboardProps {
@@ -398,27 +401,47 @@ export function WorkspaceHomeDashboard({
             </Link>
           </div>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {courses.map((course) => (
               <Link
                 key={course.id}
                 href={`/w/${workspace.slug}/courses/${course.id}`}
-                className="group flex min-w-0 flex-col justify-between rounded-2xl border border-border bg-background/80 p-4 transition hover:border-primary/45 hover:bg-surface"
+                className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-background/85 transition hover:-translate-y-0.5 hover:border-primary/45 hover:bg-surface hover:shadow-md"
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-ink">
-                    <span className="rounded-full bg-accent-lavender/70 px-2 py-0.5 text-primary">
-                      {course.status}
-                    </span>
-                    <span className="truncate">{course.visibility}</span>
-                  </div>
-                  <div className="mt-2.5 line-clamp-2 font-display text-base font-bold text-foreground group-hover:text-primary">
-                    {course.title}
-                  </div>
+                <div className="relative h-28 overflow-hidden border-b border-border/70 bg-gradient-to-br from-accent-lavender/70 via-surface to-accent-sage/50">
+                  {course.thumbnailUrl ? (
+                    <img
+                      src={course.thumbnailUrl}
+                      alt={course.title}
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center p-2">
+                      <EditorialIllustration name={illustration} className="h-24 w-auto" />
+                    </div>
+                  )}
+                  <span className="absolute left-2.5 top-2.5 rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-primary backdrop-blur-xs">
+                    {course.status}
+                  </span>
+                  <span className="absolute right-2.5 top-2.5 rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-ink backdrop-blur-xs">
+                    {course.visibility}
+                  </span>
                 </div>
-                <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-2.5 text-xs font-bold text-primary">
-                  <span>Open course</span>
-                  <ArrowRightIcon weight="bold" className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+                <div className="flex flex-1 flex-col justify-between p-4">
+                  <div>
+                    <div className="line-clamp-2 font-display text-base font-bold text-foreground group-hover:text-primary">
+                      {course.title}
+                    </div>
+                    {(course.moduleCount !== undefined || course.unitCount !== undefined) && (
+                      <div className="mt-1.5 text-[11px] font-semibold text-muted-ink">
+                        {course.moduleCount ?? 0} Modules · {course.unitCount ?? 0} Units
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-2.5 text-xs font-bold text-primary">
+                    <span>Open course</span>
+                    <ArrowRightIcon weight="bold" className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+                  </div>
                 </div>
               </Link>
             ))}

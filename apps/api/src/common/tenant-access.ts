@@ -35,11 +35,29 @@ export const ALL_MEMBER_ROLES: readonly WorkspaceRole[] = [
   'member',
 ];
 
+/** Enforces granular API key scopes when the authenticated principal is a scoped `mnt_live_*` key. */
+export function assertPrincipalScope(
+  principal: RequestPrincipal | undefined,
+  requiredScope?: string,
+): void {
+  if (!requiredScope || !principal || principal.role !== 'api_key') {
+    return;
+  }
+
+  const scopes = Array.isArray(principal.scopes) ? principal.scopes : [];
+  if (scopes.includes('admin') || scopes.includes('*') || scopes.includes(requiredScope)) {
+    return;
+  }
+
+  throw new ForbiddenException(`API key lacks required scope: ${requiredScope}`);
+}
+
 /** Synchronously enforces tenant & role bounds when caller JWT carries workspace claims. */
 export function assertWorkspaceAccess(
   principal: RequestPrincipal | undefined,
   targetOrganizationId: string,
   allowedRoles: readonly WorkspaceRole[],
+  requiredScope?: string,
 ): void {
   if (!principal) {
     throw new UnauthorizedException('Authentication required');
@@ -49,8 +67,14 @@ export function assertWorkspaceAccess(
     return;
   }
 
+  assertPrincipalScope(principal, requiredScope);
+
   if (!principal.orgId || principal.orgId !== targetOrganizationId) {
     throw new ForbiddenException('Caller does not belong to the target workspace');
+  }
+
+  if (principal.role === 'api_key' && requiredScope) {
+    return;
   }
 
   const effectiveRole = (principal.workspaceRole ?? principal.role) as WorkspaceRole | undefined;
@@ -64,6 +88,7 @@ export async function verifyWorkspaceAccess(
   principal: RequestPrincipal | undefined,
   targetOrganizationId: string,
   allowedRoles: readonly WorkspaceRole[],
+  requiredScope?: string,
 ): Promise<void> {
   if (!principal) {
     throw new UnauthorizedException('Authentication required');
@@ -73,9 +98,19 @@ export async function verifyWorkspaceAccess(
     return;
   }
 
-  if (principal.orgId) {
-    assertWorkspaceAccess(principal, targetOrganizationId, allowedRoles);
+  assertPrincipalScope(principal, requiredScope);
+
+  if (principal.orgId || principal.role === 'api_key') {
+    assertWorkspaceAccess(principal, targetOrganizationId, allowedRoles, requiredScope);
     return;
+  }
+
+  const tokenOrgMatch = principal.mentrilyOrgs?.find((item) => item.org_id === targetOrganizationId);
+  if (tokenOrgMatch) {
+    if (allowedRoles.includes(tokenOrgMatch.role as WorkspaceRole)) {
+      return;
+    }
+    throw new ForbiddenException('Insufficient workspace role permissions for this operation');
   }
 
   const admin = getSupabaseAdminClient();

@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { createDefaultBlock, type LessonBlockType } from '@mentrily/contracts';
+import { createDefaultBlock, type LessonBlock, type LessonBlockType } from '@mentrily/contracts';
 import {
   CourseRepositoryError,
   type AddCourseUnitInput,
@@ -23,8 +23,11 @@ import {
   submitCourseUnitForRequest,
   updateCourseDistributionForRequest,
   updateCourseOverviewForRequest,
+  getCreatorCourseStructureForRequest,
 } from '@/lib/courses/server';
 import { createSupabaseServerClient, getSupabaseConfig } from '@/lib/supabase/server';
+import { createMuxDirectUpload, deleteMuxVideo, getMuxDirectUploadStatus } from '@/lib/mux/video.server';
+import { parseTrustedSiteUrl } from '@/lib/supabase/site-url';
 import { canAccessWorkspaceArea, findAccessibleWorkspace } from '@/lib/workspace-directory';
 import { getWorkspaceDirectory } from '@/lib/workspace-directory.server';
 
@@ -52,6 +55,32 @@ async function resolveAuthorContext(workspaceSlug: string) {
   if (!workspace?.organizationId || !canAccessWorkspaceArea(workspace, 'builder')) {
     return null;
   }
+  return workspace;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function muxStatusBelongsToCourse(passthrough: string | undefined, organizationId: string, courseId: string) {
+  if (!passthrough) return false;
+  try {
+    const parsed = JSON.parse(passthrough) as { organizationId?: unknown; courseId?: unknown };
+    return parsed.organizationId === organizationId && parsed.courseId === courseId;
+  } catch {
+    return false;
+  }
+}
+
+async function canManageCourseAsset(workspaceSlug: string, courseId: string) {
+  const workspace = await resolveAuthorContext(workspaceSlug);
+  if (!workspace?.organizationId || !UUID_PATTERN.test(courseId)) return null;
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from('courses')
+    .select('id')
+    .eq('id', courseId)
+    .eq('organization_id', workspace.organizationId)
+    .maybeSingle();
+  if (error || !data) return null;
   return workspace;
 }
 
@@ -256,6 +285,40 @@ export async function deleteUnitAction(input: {
   );
 }
 
+function cloneBlocksForDuplicate(blocks: LessonBlock[]): LessonBlock[] {
+  return blocks.map((block) => ({
+    ...structuredClone(block),
+    id: globalThis.crypto?.randomUUID?.() ?? `block-copy-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  }));
+}
+
+export async function duplicateUnitAction(input: {
+  workspaceSlug: string;
+  courseId: string;
+  unitId: string;
+}): Promise<CourseStudioActionResult> {
+  return runAuthorAction(
+    input.workspaceSlug,
+    input.courseId,
+    'Unable to duplicate lesson.',
+    async (organizationId) => {
+      const course = await getCreatorCourseStructureForRequest(organizationId, input.courseId);
+      const source = course?.modules.flatMap((module) => module.units).find((unit) => unit.id === input.unitId);
+      if (!course || !source) return { error: 'Lesson could not be found.' };
+      const blocks = cloneBlocksForDuplicate(source.draftBlocks ?? source.blocks);
+      const id = await addCourseUnitForRequest(organizationId, {
+        moduleId: source.moduleId,
+        title: `${source.title} (copy)`.slice(0, 160),
+        kind: source.kind as AddCourseUnitInput['kind'],
+        executionProvider: source.executionProvider as NonNullable<AddCourseUnitInput['executionProvider']>,
+        estimatedMinutes: source.estimatedMinutes,
+        content: { blocks },
+      });
+      return { id, success: 'Lesson duplicated as a draft.' };
+    },
+  );
+}
+
 export async function updateCourseOverviewAction(input: {
   workspaceSlug: string;
   courseId: string;
@@ -373,11 +436,29 @@ export async function createSignedAssetUploadAction(input: {
   workspaceSlug: string;
   courseId: string;
   fileName: string;
+  contentType: string;
+  byteSize: number;
+  assetType: 'image' | 'pdf' | 'audio' | 'resource';
 }): Promise<{ path?: string; token?: string; error?: string }> {
   if (!getSupabaseConfig()) return { error: 'Supabase Storage not configured.' };
-  const workspace = await resolveAuthorContext(input.workspaceSlug);
-  if (!workspace?.organizationId) return { error: 'Authoring permission required to upload course files.' };
-  if (!/^[0-9a-f-]{36}$/i.test(input.courseId)) return { error: 'Invalid course ID.' };
+  const maxBytesByType = {
+    image: 25 * 1024 * 1024,
+    pdf: 100 * 1024 * 1024,
+    audio: 100 * 1024 * 1024,
+    resource: 250 * 1024 * 1024,
+  } as const;
+  const hasExpectedType =
+    (input.assetType === 'image' && input.contentType.startsWith('image/')) ||
+    (input.assetType === 'pdf' && input.contentType === 'application/pdf') ||
+    (input.assetType === 'audio' && input.contentType.startsWith('audio/')) ||
+    input.assetType === 'resource';
+  if (!hasExpectedType) return { error: 'This file type is not supported for this content block.' };
+  if (!Number.isFinite(input.byteSize) || input.byteSize <= 0 || input.byteSize > maxBytesByType[input.assetType]) {
+    return { error: `This ${input.assetType} file exceeds the upload limit.` };
+  }
+
+  const workspace = await canManageCourseAsset(input.workspaceSlug, input.courseId);
+  if (!workspace?.organizationId) return { error: 'Authoring permission required to upload this course file.' };
 
   const cleanName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80) || 'resource.bin';
   const objectPath = `${workspace.organizationId}/${input.courseId}/${Date.now()}-${cleanName}`;
@@ -388,4 +469,85 @@ export async function createSignedAssetUploadAction(input: {
     return { error: 'Could not generate Storage signed upload URL.' };
   }
   return { path: data.path, token: data.token };
+}
+
+const MAX_MUX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024;
+
+export async function createMuxVideoUploadAction(input: {
+  workspaceSlug: string;
+  courseId: string;
+  fileName: string;
+  contentType: string;
+  byteSize: number;
+}): Promise<{ uploadId?: string; uploadUrl?: string; error?: string }> {
+  if (!UUID_PATTERN.test(input.courseId)) return { error: 'Invalid course ID.' };
+  if (!input.contentType.startsWith('video/')) return { error: 'Choose a supported video file.' };
+  if (!Number.isFinite(input.byteSize) || input.byteSize <= 0 || input.byteSize > MAX_MUX_VIDEO_BYTES) {
+    return { error: 'Video files must be between 1 byte and 4 GB.' };
+  }
+  const workspace = await canManageCourseAsset(input.workspaceSlug, input.courseId);
+  if (!workspace?.organizationId) return { error: 'Authoring permission required to upload this video.' };
+  const origin = parseTrustedSiteUrl(process.env.NEXT_PUBLIC_SITE_URL ?? process.env.SITE_URL);
+  if (!origin) return { error: 'A trusted SITE_URL is required for Mux browser uploads.' };
+
+  try {
+    const upload = await createMuxDirectUpload({
+      corsOrigin: origin,
+      passthrough: JSON.stringify({
+        organizationId: workspace.organizationId,
+        courseId: input.courseId,
+        filename: input.fileName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 120),
+      }),
+    });
+    return { uploadId: upload.id, uploadUrl: upload.url };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'Could not initialize Mux video upload.' };
+  }
+}
+
+export async function getMuxVideoUploadStatusAction(input: {
+  workspaceSlug: string;
+  courseId: string;
+  uploadId: string;
+}): Promise<{
+  status?: 'uploading' | 'processing' | 'ready' | 'errored';
+  assetId?: string;
+  playbackId?: string;
+  error?: string;
+}> {
+  if (!input.uploadId.trim() || input.uploadId.length > 160) return { error: 'Invalid Mux upload ID.' };
+  const workspace = await canManageCourseAsset(input.workspaceSlug, input.courseId);
+  if (!workspace) return { error: 'Authoring permission required to inspect this video.' };
+  try {
+    const status = await getMuxDirectUploadStatus(input.uploadId.trim());
+    if (!muxStatusBelongsToCourse(status.passthrough, workspace.organizationId ?? '', input.courseId)) {
+      return { error: 'This Mux upload does not belong to the selected course.' };
+    }
+    return { status: status.status, assetId: status.assetId, playbackId: status.playbackId };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'Could not read Mux processing status.' };
+  }
+}
+
+export async function deleteMuxVideoAction(input: {
+  workspaceSlug: string;
+  courseId: string;
+  uploadId?: string;
+  assetId?: string;
+}): Promise<{ error?: string; success?: string }> {
+  const workspace = await canManageCourseAsset(input.workspaceSlug, input.courseId);
+  if (!workspace) return { error: 'Authoring permission required to remove this video.' };
+  if (!input.uploadId?.trim() && !input.assetId?.trim()) return { success: 'Video reference cleared.' };
+  try {
+    if (input.uploadId?.trim()) {
+      const status = await getMuxDirectUploadStatus(input.uploadId.trim());
+      if (!muxStatusBelongsToCourse(status.passthrough, workspace.organizationId ?? '', input.courseId)) {
+        return { error: 'This Mux upload does not belong to the selected course.' };
+      }
+    }
+    await deleteMuxVideo({ uploadId: input.uploadId?.trim(), assetId: input.assetId?.trim() });
+    return { success: 'Video removed from Mux.' };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'Could not remove video from Mux.' };
+  }
 }

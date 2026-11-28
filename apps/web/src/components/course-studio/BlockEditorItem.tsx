@@ -39,6 +39,7 @@ export interface BlockEditorItemProps {
   onMoveDown: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
+  fixedLane?: boolean;
 }
 
 export function BlockEditorItem({
@@ -55,6 +56,7 @@ export function BlockEditorItem({
   onMoveDown,
   onDuplicate,
   onRemove,
+  fixedLane = false,
 }: BlockEditorItemProps) {
   const { ref, handleRef, isDragging } = useSortable({
     id: block.id,
@@ -65,6 +67,7 @@ export function BlockEditorItem({
       index,
       blockType: block.type,
     },
+    disabled: fixedLane,
   });
 
   const [whiteboardOpen, setWhiteboardOpen] = useState(true);
@@ -82,10 +85,11 @@ export function BlockEditorItem({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
-            ref={handleRef}
+            ref={fixedLane ? undefined : handleRef}
             type="button"
-            aria-label={`Drag ${getBlockLabel(block.type)} block`}
-            className="grid size-8 cursor-grab place-items-center rounded-lg bg-surface-muted text-muted-ink hover:text-foreground active:cursor-grabbing"
+            disabled={fixedLane}
+            aria-label={fixedLane ? `${getBlockLabel(block.type)} is fixed in the response lane` : `Drag ${getBlockLabel(block.type)} block`}
+            className="grid size-8 cursor-grab place-items-center rounded-lg bg-surface-muted text-muted-ink hover:text-foreground active:cursor-grabbing disabled:cursor-default disabled:opacity-45"
           >
             <DotsSixVerticalIcon className="size-4" weight="bold" />
           </button>
@@ -96,7 +100,7 @@ export function BlockEditorItem({
         </div>
 
         <div className="flex items-center gap-1">
-          <button
+          {!fixedLane && <button
             type="button"
             disabled={index === 0}
             onClick={onMoveUp}
@@ -104,8 +108,8 @@ export function BlockEditorItem({
             className="grid size-8 place-items-center rounded-lg border border-border bg-surface text-muted-ink hover:text-foreground disabled:opacity-35"
           >
             <ArrowUpIcon className="size-3.5" />
-          </button>
-          <button
+          </button>}
+          {!fixedLane && <button
             type="button"
             disabled={index === totalCount - 1}
             onClick={onMoveDown}
@@ -113,15 +117,15 @@ export function BlockEditorItem({
             className="grid size-8 place-items-center rounded-lg border border-border bg-surface text-muted-ink hover:text-foreground disabled:opacity-35"
           >
             <ArrowDownIcon className="size-3.5" />
-          </button>
-          <button
+          </button>}
+          {!fixedLane && <button
             type="button"
             onClick={onDuplicate}
             aria-label={`Duplicate ${getBlockLabel(block.type)} block`}
             className="grid size-8 place-items-center rounded-lg border border-border bg-surface text-muted-ink hover:text-primary"
           >
             <CopyIcon className="size-3.5" />
-          </button>
+          </button>}
           <button
             type="button"
             onClick={onRemove}

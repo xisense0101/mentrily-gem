@@ -2,8 +2,10 @@ import { notFound } from 'next/navigation';
 import { createClient } from '@supabase/supabase-js';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/ssr/SlidersHorizontal';
 import { AppShell } from '@/components/shell/AppShell';
+import type { CustomHostnameMeta, CustomHostnameStatus } from '@/app/w/[slug]/admin/actions';
 import {
   AdminEcosystemConsole,
+  type ExternalIntegrationSummary,
   type IssuedApiKeySummary,
   type OutboxEventSummary,
   type RegisteredPluginSummary,
@@ -28,11 +30,29 @@ export default async function WorkspaceAdminPage({ params }: { params: Promise<{
   let initialKeys: IssuedApiKeySummary[] = [];
   let initialPlugins: RegisteredPluginSummary[] = [];
   let initialOutbox: OutboxEventSummary[] = [];
+  let initialConnectors: ExternalIntegrationSummary[] = [];
+  let initialCustomHostname = workspace.customHostname ?? '';
+  let initialCustomHostnameStatus: CustomHostnameStatus = 'unverified';
+  let initialCustomHostnameMeta: CustomHostnameMeta = {};
+
+  const envConnectorStatus: Record<string, boolean> = {
+    svix: Boolean(process.env.SVIX_AUTH_TOKEN?.trim()),
+    linear: Boolean(
+      process.env.LINEAR_API_KEY?.trim() ||
+        process.env.LINEAR_ACCESS_TOKEN?.trim() ||
+        process.env.LINEAR_WEBHOOK_SECRET?.trim() ||
+        process.env.LINEAR_CLIENT_ID?.trim(),
+    ),
+    notion: Boolean(process.env.NOTION_API_KEY?.trim()),
+    discord: Boolean(process.env.DISCORD_WEBHOOK_URL?.trim() || process.env.DISCORD_BOT_TOKEN?.trim()),
+    kombo: Boolean(process.env.KOMBO_API_KEY?.trim() || process.env.KOMBO_WEBHOOK_SECRET?.trim()),
+    lti: true,
+  };
 
   if (isLiveWorkspace && workspace.organizationId && getSupabaseConfig()) {
     try {
       const supabase = await createSupabaseServerClient();
-      const [membersRes, keysRes, pluginsRes, outboxRes] = await Promise.all([
+      const [membersRes, keysRes, pluginsRes, outboxRes, connectorsRes, orgRes] = await Promise.all([
         supabase
           .from('organization_memberships')
           .select('user_id, role, seat_consumed, created_at')
@@ -54,17 +74,31 @@ export default async function WorkspaceAdminPage({ params }: { params: Promise<{
           .limit(20),
         supabase
           .from('outbox_events')
-          .select('id, event_type, created_at')
+          .select('id, event_type, processed_at, created_at')
           .eq('organization_id', workspace.organizationId)
           .order('created_at', { ascending: false })
-          .limit(10),
+          .limit(15),
+        supabase
+          .from('external_integrations')
+          .select('id, provider, external_ref, config, status, created_at')
+          .eq('organization_id', workspace.organizationId)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('organizations')
+          .select('custom_hostname, custom_hostname_status, custom_hostname_meta')
+          .eq('id', workspace.organizationId)
+          .maybeSingle(),
       ]);
 
-      const emailById = new Map<string, string>();
       const url = (process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL)?.trim();
       const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-      if (url && serviceKey && Array.isArray(membersRes.data) && membersRes.data.length > 0) {
-        const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+      const admin =
+        url && serviceKey
+          ? createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
+          : null;
+
+      const emailById = new Map<string, string>();
+      if (admin && Array.isArray(membersRes.data) && membersRes.data.length > 0) {
         const { data: usersData } = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
         for (const u of usersData?.users ?? []) {
           if (u.id && u.email) emailById.set(u.id, u.email);
@@ -103,15 +137,64 @@ export default async function WorkspaceAdminPage({ params }: { params: Promise<{
           .filter((p): p is RegisteredPluginSummary => Boolean(p && typeof p.id === 'string'));
       }
 
-      if (Array.isArray(outboxRes.data)) {
-        initialOutbox = outboxRes.data.map((o) => {
+      let outboxRows = Array.isArray(outboxRes.data) ? outboxRes.data : null;
+      if ((!outboxRows || outboxRes.error) && admin) {
+        const adminOutbox = await admin
+          .from('outbox_events')
+          .select('id, event_type, processed_at, created_at')
+          .eq('organization_id', workspace.organizationId)
+          .order('created_at', { ascending: false })
+          .limit(15);
+        if (Array.isArray(adminOutbox.data)) {
+          outboxRows = adminOutbox.data;
+        }
+      }
+      if (Array.isArray(outboxRows)) {
+        initialOutbox = outboxRows.map((o) => {
           const row = o as Record<string, unknown>;
           return {
             id: Number(row.id),
             eventType: String(row.event_type),
+            processedAt: row.processed_at ? String(row.processed_at) : null,
             createdAt: String(row.created_at),
           };
         });
+      }
+
+      if (Array.isArray(connectorsRes.data)) {
+        initialConnectors = connectorsRes.data.map((c) => {
+          const row = c as Record<string, unknown>;
+          return {
+            id: String(row.id),
+            provider: String(row.provider),
+            externalRef: row.external_ref ? String(row.external_ref) : null,
+            config: (row.config && typeof row.config === 'object' ? row.config : {}) as Record<string, unknown>,
+            status: String(row.status),
+            createdAt: String(row.created_at),
+          };
+        });
+      }
+
+      if (orgRes.data && typeof orgRes.data === 'object') {
+        const orgRow = orgRes.data as Record<string, unknown>;
+        if (typeof orgRow.custom_hostname === 'string') {
+          initialCustomHostname = orgRow.custom_hostname;
+        }
+        if (
+          orgRow.custom_hostname_status === 'unverified' ||
+          orgRow.custom_hostname_status === 'pending_dns' ||
+          orgRow.custom_hostname_status === 'verified' ||
+          orgRow.custom_hostname_status === 'error'
+        ) {
+          initialCustomHostnameStatus = orgRow.custom_hostname_status;
+        }
+        if (
+          orgRow.custom_hostname_meta &&
+          typeof orgRow.custom_hostname_meta === 'object' &&
+          !Array.isArray(orgRow.custom_hostname_meta)
+        ) {
+          initialCustomHostnameMeta = orgRow.custom_hostname_meta as CustomHostnameMeta;
+        }
       }
     } catch {
       // Non-fatal fallback
@@ -150,10 +233,16 @@ export default async function WorkspaceAdminPage({ params }: { params: Promise<{
           organizationId={workspace.organizationId}
           maxSeats={workspace.maxSeats}
           isLiveWorkspace={isLiveWorkspace}
+          currentUserRole={workspace.role}
+          initialCustomHostname={initialCustomHostname}
+          initialCustomHostnameStatus={initialCustomHostnameStatus}
+          initialCustomHostnameMeta={initialCustomHostnameMeta}
           initialMembers={initialMembers}
           initialKeys={initialKeys}
           initialPlugins={initialPlugins}
           initialOutbox={initialOutbox}
+          initialConnectors={initialConnectors}
+          envConnectorStatus={envConnectorStatus}
         />
       </div>
     </AppShell>

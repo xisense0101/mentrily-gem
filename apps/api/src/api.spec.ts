@@ -1,7 +1,14 @@
 import { createHmac } from 'node:crypto';
-import { BadRequestException, type ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  type ExecutionContext,
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { ApiAuthGuard, verifyBearerJwt } from './common/api-auth.guard.js';
+import * as supabaseAdmin from './common/supabase-admin.js';
 import { CodeExecutionService } from './modules/code-execution/code-execution.service.js';
 import { OnlineCompilerCodeExecutionProvider } from './modules/code-execution/providers/onlinecompiler.provider.js';
 import { Judge0CodeExecutionProvider } from './modules/code-execution/providers/judge0.provider.js';
@@ -188,12 +195,30 @@ describe('@mentrily/api domain services', () => {
     const proctoringController = new ProctoringController(new ProctoringPolicyService());
     expect(() => proctoringController.getPolicy('bogus_tier')).toThrow(BadRequestException);
 
-    const minted = proctoringController.createTicket(
+    const minted = await proctoringController.createTicket(
       { principal: { sub: 'student-1', role: 'member' } },
       { sessionId: 'bbbbbbbb-0000-4000-8000-000000000001', role: 'proctor' },
     );
     const decoded = verifyBearerJwt(minted.token, 'dev-proctoring-secret-change-me');
     expect(decoded?.role).toBe('member');
+
+    const instructorMinted = await proctoringController.createTicket(
+      {
+        principal: {
+          sub: 'instructor-1',
+          role: 'authenticated',
+          orgId: '11111111-1111-4111-8111-111111111111',
+          workspaceRole: 'instructor',
+        },
+      },
+      {
+        sessionId: 'bbbbbbbb-0000-4000-8000-000000000001',
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        role: 'proctor',
+      },
+    );
+    const decodedInstructor = verifyBearerJwt(instructorMinted.token, 'dev-proctoring-secret-change-me');
+    expect(decodedInstructor?.role).toBe('proctor');
 
     const integrations = new IntegrationsService();
     process.env.LINEAR_WEBHOOK_SECRET = 'linear-sec';
@@ -305,7 +330,7 @@ describe('@mentrily/api domain services', () => {
     expect(registeredPlugin.registered).toBe(true);
 
     const proctoringController = new ProctoringController(new ProctoringPolicyService());
-    const rejectedEvent = proctoringController.recordEvent({
+    const rejectedEvent = await proctoringController.recordEvent({
       tier: 'BASIC_EVENT_MONITORING',
       event: {
         sessionId: 'bbbbbbbb-0000-4000-8000-000000000001',
@@ -317,7 +342,7 @@ describe('@mentrily/api domain services', () => {
     });
     expect(rejectedEvent.accepted).toBe(false);
 
-    const acceptedEvent = proctoringController.recordEvent({
+    const acceptedEvent = await proctoringController.recordEvent({
       tier: 'BASIC_EVENT_MONITORING',
       event: {
         sessionId: 'bbbbbbbb-0000-4000-8000-000000000001',
@@ -346,7 +371,7 @@ describe('@mentrily/api domain services', () => {
     expect(integrations.getLti13Config().scopes).toHaveLength(3);
 
     const commerceController = new CommerceController(new CommerceService());
-    const videoPlan = commerceController.planVideo({
+    const videoPlan = await commerceController.planVideo({
       organizationId: '11111111-1111-4111-8111-111111111111',
       mode: 'webinar_10k',
       title: 'Zero-Trust Town Hall',
@@ -417,5 +442,162 @@ describe('@mentrily/api domain services', () => {
     expect(await ecoService.verifyScopedApiKeyWithDb(keyRes.plaintextKey)).toMatchObject({ valid: true });
     expect(await ecoService.revokeApiKey(orgA, keyRes.key.id)).toEqual({ revoked: true });
     expect(await ecoService.verifyScopedApiKeyWithDb(keyRes.plaintextKey)).toEqual({ valid: false });
+  });
+
+  it('preserves code and testCases when suitePreset is set without files, handles sql_postgres via sqlite-3, uses catalog E2B templateID, manages lab sessions, and auto-terminates proctoring sessions', async () => {
+    process.env.ONLINECOMPILER_API_KEY = 'oc_test_key';
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (String(_url).includes('/api/run-tests/')) {
+        return new Response(
+          JSON.stringify({
+            verdict: 'accepted',
+            passed: 1,
+            total: 1,
+            tests: [{ verdict: 'accepted', hidden: false, output: 'ok', error: '', time: '0.01', memory: '1024' }],
+            summary: JSON.stringify(body),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ sandboxID: 'e2b-live-123' }), { status: 200 });
+    });
+
+    const provider = new OnlineCompilerCodeExecutionProvider();
+    const pyResult = await provider.executeTestSuite({
+      language: 'python',
+      code: 'print("ok")',
+      suitePreset: 'pytest',
+      timeLimitSeconds: 10,
+      testCases: [{ name: 't1', stdin: '', expectedStdout: 'ok', hidden: false, weight: 1 }],
+    });
+    const pyPayload = JSON.parse(pyResult.stdout) as Record<string, unknown>;
+    expect(pyPayload.code).toBe('print("ok")');
+    expect(Array.isArray(pyPayload.tests)).toBe(true);
+    expect(pyPayload.suite).toBeUndefined();
+
+    const fileSuiteResult = await provider.executeTestSuite({
+      language: 'python',
+      files: [{ name: 'test_app.py', content: 'def test_ok(): assert True' }],
+      suitePreset: 'pytest',
+      timeLimitSeconds: 10,
+      testCases: [{ name: 't1', stdin: '', expectedStdout: 'ok', hidden: false, weight: 1 }],
+    });
+    const filePayload = JSON.parse(fileSuiteResult.stdout) as Record<string, unknown>;
+    expect(filePayload.suite).toEqual({ preset: 'pytest' });
+
+    const sqlResult = await provider.executeTestSuite({
+      language: 'sql_postgres',
+      code: 'SELECT 1;',
+      suitePreset: 'postgres',
+      timeLimitSeconds: 10,
+      testCases: [{ name: 'sql1', stdin: '', expectedStdout: '1', hidden: false, weight: 1 }],
+    });
+    const sqlPayload = JSON.parse(sqlResult.stdout) as Record<string, unknown>;
+    expect(sqlPayload.compiler).toBe('sqlite-3');
+    expect(sqlPayload.code).toBe('SELECT 1;');
+    expect(Array.isArray(sqlPayload.tests)).toBe(true);
+    expect(sqlPayload.suite).toBeUndefined();
+
+    process.env.E2B_API_KEY = 'e2b_test_key';
+    const labsController = new LabsController(new LabsService());
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const launched = await labsController.launchLab(
+      {
+        organizationId: orgId,
+        presetId: 'cyber-packet-triage',
+        requirements: {
+          track: 'cyber_single_vm',
+          requiresGpu: false,
+          requiresRawSockets: true,
+          requiresMultiNodeNetwork: false,
+        },
+      },
+      { principal: { sub: 'member-1', role: 'authenticated', orgId, workspaceRole: 'member' } },
+    );
+    expect(launched.sandboxId).toBe('e2b-live-123');
+    const e2bCall = fetchMock.mock.calls.find(([u]) => String(u).includes('api.e2b.dev/sandboxes'));
+    expect(JSON.parse(String(e2bCall?.[1]?.body))).toMatchObject({ templateID: 'e2b-cyber-kali-lite' });
+
+    const listed = await labsController.listSessions(orgId, {
+      principal: { sub: 'member-1', role: 'authenticated', orgId, workspaceRole: 'member' },
+    });
+    expect(listed.sessions.some((s) => s.id === launched.sessionId)).toBe(true);
+
+    const terminated = await labsController.terminateSession(launched.sessionId, {
+      principal: { sub: 'member-1', role: 'authenticated', orgId, workspaceRole: 'member' },
+    });
+    expect(terminated.status).toBe('terminated');
+    await expect(
+      labsController.terminateSession('99999999-9999-4999-8999-999999999999'),
+    ).rejects.toThrow(NotFoundException);
+
+    delete process.env.E2B_API_KEY;
+
+    // Mock Supabase admin client to verify ProctoringService.recordEvent awaits persistence and terminates at max_warnings
+    const updates: Array<Record<string, unknown>> = [];
+    const inserts: Array<{ table: string; payload: Record<string, unknown> }> = [];
+    const fakeAdmin = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => {
+              if (table === 'proctoring_sessions') {
+                return {
+                  data: {
+                    id: 'bbbbbbbb-0000-4000-8000-000000000001',
+                    assessment_id: 'aaaaaaaa-0000-4000-8000-000000000001',
+                    organization_id: orgId,
+                    user_id: '33333333-3333-4333-8333-333333333333',
+                    status: 'active',
+                    warning_count: 4,
+                  },
+                  error: null,
+                };
+              }
+              if (table === 'assessments') {
+                return { data: { max_warnings: 5 }, error: null };
+              }
+              return { data: null, error: null };
+            },
+          }),
+        }),
+        insert: async (payload: Record<string, unknown>) => {
+          inserts.push({ table, payload });
+          return { data: null, error: null };
+        },
+        update: (payload: Record<string, unknown>) => ({
+          eq: async () => {
+            updates.push(payload);
+            return { data: null, error: null };
+          },
+        }),
+      }),
+    };
+    vi.spyOn(supabaseAdmin, 'getSupabaseAdminClient').mockReturnValue(fakeAdmin as never);
+
+    const proctoringController = new ProctoringController(new ProctoringPolicyService());
+    const persistedRes = await proctoringController.recordEvent(
+      {
+        tier: 'AI_PROCTORED',
+        event: {
+          sessionId: 'bbbbbbbb-0000-4000-8000-000000000001',
+          signalSource: 'SKILIQ_SDK',
+          eventType: 'TAB_SWITCH',
+          severity: 'warning',
+          metadata: {},
+        },
+      },
+      { principal: { sub: '33333333-3333-4333-8333-333333333333', role: 'authenticated' } },
+    );
+
+    expect(persistedRes).toMatchObject({
+      accepted: true,
+      persisted: true,
+      warningCount: 5,
+      sessionStatus: 'terminated',
+    });
+    expect(updates[0]).toMatchObject({ warning_count: 5, status: 'terminated' });
+    expect(inserts.some((item) => item.table === 'proctoring_events')).toBe(true);
   });
 });

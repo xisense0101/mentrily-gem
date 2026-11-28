@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { BookOpenTextIcon } from '@phosphor-icons/react/dist/ssr/BookOpenText';
+import { CreditCardIcon } from '@phosphor-icons/react/dist/ssr/CreditCard';
 import { FileArrowDownIcon } from '@phosphor-icons/react/dist/ssr/FileArrowDown';
 import { PlusCircleIcon } from '@phosphor-icons/react/dist/ssr/PlusCircle';
 import { RocketLaunchIcon } from '@phosphor-icons/react/dist/ssr/RocketLaunch';
@@ -16,6 +17,7 @@ import {
   type CoursePreviewSection,
 } from '@/components/course-player/CoursePreviewPlayer';
 import type { UnitSubmissionPayload } from '@/components/course-player/BlockCanvasRenderer';
+import { authorizedApiFetch } from '@/lib/supabase/browser';
 import { toast } from 'sonner';
 import {
   completeUnitAction,
@@ -117,6 +119,8 @@ export function CourseStudioPlayer({
           title: unit.title,
           estimatedMinutes: unit.estimatedMinutes,
           blocks: isAuthor ? (unit.draftBlocks ?? unit.blocks) : unit.blocks,
+          locked: Boolean(unit.content?.syllabusLocked),
+          kind: unit.kind,
         })),
       })),
     [course.modules, isAuthor],
@@ -164,6 +168,48 @@ export function CourseStudioPlayer({
     toast.success(res.success ?? 'Enrolled in course.');
     router.refresh();
   };
+
+  const handlePurchase = async () => {
+    setBusy(true);
+    try {
+      const res = await authorizedApiFetch('/v1/commerce/marketplace/checkout', {
+        method: 'POST',
+        body: JSON.stringify({
+          courseIds: [course.id],
+          confirmSandbox: true,
+          successUrl: window.location.href,
+          cancelUrl: window.location.href,
+        }),
+      });
+      if (res.status === 401) {
+        toast.info('Sign in to purchase this course.');
+        router.push('/sign-in');
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        checkoutUrl?: string | null;
+        status?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        toast.error(json.message ?? `Checkout failed (HTTP ${res.status}).`);
+        return;
+      }
+      if (json.checkoutUrl) {
+        window.location.assign(json.checkoutUrl);
+        return;
+      }
+      toast.success('Course purchased and unlocked!');
+      router.refresh();
+    } catch {
+      toast.error('Start apps/api on :4000 to complete course checkout.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isPaidLocked = course.priceCents > 0 && !isEnrolled && !isAuthor;
+  const purchaseLabel = `Purchase Course ($${(course.priceCents / 100).toFixed(2)})`;
 
   const handleCompleteUnit = async (unitId: string) => {
     setCompletedUnitIds((prev) => (prev.includes(unitId) ? prev : [...prev, unitId]));
@@ -252,22 +298,34 @@ export function CourseStudioPlayer({
             </span>
             {!localPreview && !isAuthenticated && (
               <Link
-                href="/auth"
+                href="/sign-in"
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 font-bold text-white"
               >
                 <SignInIcon weight="bold" className="size-4" />
                 Sign in to Enroll
               </Link>
             )}
-            {!localPreview && isAuthenticated && !isEnrolled && course.status === 'published' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleEnroll()}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 font-bold text-white disabled:opacity-50"
-              >
-                Enroll Now
-              </button>
+            {!localPreview && isAuthenticated && !isEnrolled && !isAuthor && course.status === 'published' && (
+              isPaidLocked ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handlePurchase()}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-primary px-4 font-bold text-primary-foreground disabled:opacity-50"
+                >
+                  <CreditCardIcon weight="duotone" className="size-4" />
+                  {busy ? 'Processing...' : purchaseLabel}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleEnroll()}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 font-bold text-white disabled:opacity-50"
+                >
+                  Enroll Now
+                </button>
+              )
             )}
             {isAuthor && (
               <button
@@ -302,16 +360,28 @@ export function CourseStudioPlayer({
                   : 'Previewing published Marketplace track. Sign in and enroll to persist quiz scores and completions.'}
               </span>
               {isAuthenticated ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleEnroll()}
-                  className="rounded-xl bg-emerald-700 px-4 py-2 font-bold text-white disabled:opacity-50"
-                >
-                  Enroll Now
-                </button>
+                isPaidLocked ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePurchase()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 font-bold text-primary-foreground disabled:opacity-50"
+                  >
+                    <CreditCardIcon weight="duotone" className="size-4" />
+                    {busy ? 'Processing...' : purchaseLabel}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleEnroll()}
+                    className="rounded-xl bg-emerald-700 px-4 py-2 font-bold text-white disabled:opacity-50"
+                  >
+                    Enroll Now
+                  </button>
+                )
               ) : (
-                <Link href="/auth" className="rounded-xl bg-emerald-700 px-4 py-2 font-bold text-white">
+                <Link href="/sign-in" className="rounded-xl bg-emerald-700 px-4 py-2 font-bold text-white">
                   Sign in
                 </Link>
               )}
@@ -326,6 +396,7 @@ export function CourseStudioPlayer({
             completedUnitIds={completedUnitIds}
             onCompleteUnit={handleCompleteUnit}
             onSubmitUnit={!localPreview && isAuthenticated ? handleSubmitUnit : undefined}
+            className="h-[max(520px,calc(100dvh-12rem))] max-h-[900px]"
           />
 
           {assets.length > 0 && (

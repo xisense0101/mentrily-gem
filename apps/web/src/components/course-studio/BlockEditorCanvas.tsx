@@ -2,7 +2,7 @@
 
 import { Fragment } from 'react';
 import { useDroppable } from '@dnd-kit/react';
-import type { LessonBlock } from '@mentrily/contracts';
+import { isResponseBlockType, type LessonBlock } from '@mentrily/contracts';
 import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/dist/ssr/ArrowCounterClockwise';
 import { SquaresFourIcon } from '@phosphor-icons/react/dist/ssr/SquaresFour';
 import { EditorialIllustration } from '@/components/illustrations/EditorialIllustration';
@@ -99,6 +99,13 @@ export function BlockEditorCanvas({
   onDuplicateBlock,
   onRemoveBlock,
 }: BlockEditorCanvasProps) {
+  const contentBlocks = blocks
+    .map((block, index) => ({ block, index }))
+    .filter(({ block }) => !isResponseBlockType(block.type));
+  const responseEntry = blocks
+    .map((block, index) => ({ block, index }))
+    .find(({ block }) => isResponseBlockType(block.type));
+
   return (
     <main
       className={`relative overflow-hidden rounded-[1.65rem] border bg-surface p-4 shadow-[0_18px_42px_oklch(0.268_0.055_308_/_0.06)] transition-all duration-200 sm:p-6 ${
@@ -111,10 +118,10 @@ export function BlockEditorCanvas({
             <span className="grid size-8 place-items-center rounded-xl bg-primary text-primary-foreground">
               <SquaresFourIcon className="size-4" weight="fill" />
             </span>
-            <h2 className="font-display text-xl font-bold text-foreground">Lesson Canvas</h2>
+            <h2 className="font-display text-xl font-bold text-foreground">Unit Composer</h2>
           </div>
           <p className="mt-1 text-xs text-muted-ink">
-            Drag blocks to reorder, or drop new content tiles between any blocks.
+            Build the learner prompt, then choose one answer workspace. With no workspace, this becomes a full-width reading unit.
           </p>
         </div>
 
@@ -147,28 +154,79 @@ export function BlockEditorCanvas({
       {blocks.length === 0 ? (
         <EmptyCanvasDropzone isDragging={isDraggingFromPalette} />
       ) : (
-        <div className="space-y-1.5">
-          <InsertionSlot index={0} isDraggingFromPalette={isDraggingFromPalette} />
-          {blocks.map((block, index) => (
-            <Fragment key={block.id}>
+        <div className="space-y-5">
+          <section className="rounded-[1.35rem] border border-[#d9ccef] bg-[#fcfaff] p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-[.15em] text-primary">Learner prompt · left pane</span>
+                <h3 className="mt-1 font-display text-base font-black text-foreground">Lesson content</h3>
+                <p className="mt-0.5 text-xs text-muted-ink">Text, media, audio, resources and whiteboards remain scrollable beside the answer.</p>
+              </div>
+              <span className="rounded-full border border-primary/20 bg-white px-2.5 py-1 text-[10px] font-bold text-primary">Any number</span>
+            </div>
+            <div className="space-y-1.5">
+              <InsertionSlot index={0} isDraggingFromPalette={isDraggingFromPalette} />
+              {contentBlocks.length === 0 && (
+                <div className="rounded-xl border border-dashed border-primary/25 bg-white/70 px-4 py-6 text-center text-xs text-muted-ink">
+                  Add instructions, context or media here. This side is optional for immersive workspaces.
+                </div>
+              )}
+              {contentBlocks.map(({ block, index }) => (
+                <Fragment key={block.id}>
+                  <BlockEditorItem
+                    block={block}
+                    index={index}
+                    totalCount={blocks.length}
+                    workspaceSlug={workspaceSlug}
+                    courseId={courseId}
+                    courseTitle={courseTitle}
+                    lessonTitle={lessonTitle}
+                    demoMode={demoMode}
+                    onChange={onUpdateBlock}
+                    onMoveUp={() => onReorderBlocks(index, index - 1)}
+                    onMoveDown={() => onReorderBlocks(index, index + 1)}
+                    onDuplicate={() => onDuplicateBlock(index)}
+                    onRemove={() => onRemoveBlock(index)}
+                  />
+                  <InsertionSlot index={index + 1} isDraggingFromPalette={isDraggingFromPalette} />
+                </Fragment>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-[1.35rem] border border-[#c9dcff] bg-[#f6f9ff] p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-[.15em] text-[#2456b7]">Answer workspace · right pane</span>
+                <h3 className="mt-1 font-display text-base font-black text-foreground">Primary learner interaction</h3>
+                <p className="mt-0.5 text-xs text-muted-ink">Choose one: MCQ, multi-select, written answer, coding, web project, notebook or lab.</p>
+              </div>
+              <span className="rounded-full border border-[#2456b7]/20 bg-white px-2.5 py-1 text-[10px] font-bold text-[#2456b7]">Maximum one</span>
+            </div>
+            {responseEntry ? (
               <BlockEditorItem
-                block={block}
-                index={index}
+                block={responseEntry.block}
+                index={responseEntry.index}
                 totalCount={blocks.length}
                 workspaceSlug={workspaceSlug}
                 courseId={courseId}
                 courseTitle={courseTitle}
                 lessonTitle={lessonTitle}
                 demoMode={demoMode}
+                fixedLane
                 onChange={onUpdateBlock}
-                onMoveUp={() => onReorderBlocks(index, index - 1)}
-                onMoveDown={() => onReorderBlocks(index, index + 1)}
-                onDuplicate={() => onDuplicateBlock(index)}
-                onRemove={() => onRemoveBlock(index)}
+                onMoveUp={() => undefined}
+                onMoveDown={() => undefined}
+                onDuplicate={() => undefined}
+                onRemove={() => onRemoveBlock(responseEntry.index)}
               />
-              <InsertionSlot index={index + 1} isDraggingFromPalette={isDraggingFromPalette} />
-            </Fragment>
-          ))}
+            ) : (
+              <div className="rounded-xl border-2 border-dashed border-[#7ca5ed]/45 bg-white px-5 py-7 text-center">
+                <p className="text-sm font-black text-foreground">No answer workspace</p>
+                <p className="mt-1 text-xs text-muted-ink">Learners will see this as a focused, full-width reading page. Add one blue/purple response tile when they need to answer or build.</p>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </main>

@@ -12,6 +12,7 @@ import {
   updateCourseOverviewAction,
 } from '@/app/w/[slug]/courses/[courseId]/actions';
 import { EditorialIllustration } from '@/components/illustrations/EditorialIllustration';
+import { PluginSlotRenderer, type PluginSlotSummary } from '@/components/plugins/PluginSlotRenderer';
 import { getSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 export interface CourseStorageAsset {
@@ -25,24 +26,30 @@ const ALLOWED_THUMBNAIL_TYPES = new Set(['image/png', 'image/jpeg']);
 
 export interface CourseOverviewSidebarProps {
   workspaceSlug: string;
+  organizationId?: string;
   courseId: string;
   courseTitle: string;
   courseDescription: string;
   thumbnailPath?: string;
   thumbnailUrl?: string;
   assets: CourseStorageAsset[];
+  plugins?: PluginSlotSummary[];
+  userRole?: string;
   localPreview?: boolean;
   onLocalThumbnailChange?: (nextUrl: string | undefined) => void;
 }
 
 export function CourseOverviewSidebar({
   workspaceSlug,
+  organizationId,
   courseId,
   courseTitle,
   courseDescription,
   thumbnailPath,
   thumbnailUrl,
   assets,
+  plugins,
+  userRole = 'instructor',
   localPreview = false,
   onLocalThumbnailChange,
 }: CourseOverviewSidebarProps) {
@@ -105,6 +112,9 @@ export function CourseOverviewSidebar({
         workspaceSlug,
         courseId,
         fileName: file.name,
+        contentType: file.type || 'image/png',
+        byteSize: file.size,
+        assetType: 'image',
       });
       if (signed.error || !signed.path || !signed.token) {
         toast.error(signed.error ?? 'Could not sign thumbnail upload.');
@@ -192,6 +202,9 @@ export function CourseOverviewSidebar({
         workspaceSlug,
         courseId,
         fileName: file.name,
+        contentType: file.type || 'application/octet-stream',
+        byteSize: file.size,
+        assetType: 'resource',
       });
       if (signed.error || !signed.path || !signed.token) {
         toast.error(signed.error ?? 'Could not sign upload.');
@@ -338,6 +351,16 @@ export function CourseOverviewSidebar({
           </p>
         </div>
       </div>
+
+      <PluginSlotRenderer
+        slot="creator.course.sidebar"
+        plugins={plugins}
+        workspaceSlug={workspaceSlug}
+        organizationId={organizationId}
+        courseId={courseId}
+        userRole={userRole}
+        skipFetch={localPreview}
+      />
     </aside>
   );
 }

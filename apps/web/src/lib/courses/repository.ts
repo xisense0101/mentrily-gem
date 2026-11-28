@@ -328,6 +328,65 @@ export async function updateCourseDistribution(
   if (error) throw new CourseRepositoryError('unavailable', 'Course marketplace settings could not be updated.');
 }
 
+function parseSyllabusPreviewRows(rawRows: unknown[]): { modules: CourseModule[]; units: CourseUnit[] } {
+  const modulesById = new Map<string, CourseModule>();
+  const units: CourseUnit[] = [];
+
+  for (const raw of rawRows) {
+    if (!isPlainRecord(raw)) continue;
+    const moduleId = typeof raw.module_id === 'string' ? raw.module_id : null;
+    const unitId = typeof raw.unit_id === 'string' ? raw.unit_id : null;
+    if (!moduleId || !unitId) continue;
+
+    if (!modulesById.has(moduleId)) {
+      modulesById.set(moduleId, {
+        id: moduleId,
+        title: typeof raw.module_title === 'string' ? raw.module_title : 'Module',
+        summary: '',
+        position: typeof raw.module_position === 'number' ? raw.module_position : modulesById.size,
+        units: [],
+      });
+    }
+
+    const unit: CourseUnit = {
+      id: unitId,
+      moduleId,
+      title: typeof raw.unit_title === 'string' ? raw.unit_title : 'Lesson',
+      kind: typeof raw.unit_kind === 'string' ? raw.unit_kind : 'TEXT',
+      executionProvider: 'none',
+      status: 'published',
+      content: { syllabusLocked: true },
+      draftContent: null,
+      blocks: [],
+      estimatedMinutes: typeof raw.estimated_minutes === 'number' ? raw.estimated_minutes : 10,
+      position: typeof raw.unit_position === 'number' ? raw.unit_position : units.length,
+    };
+
+    units.push(unit);
+    modulesById.get(moduleId)!.units.push(unit);
+  }
+
+  const modules = Array.from(modulesById.values()).sort((a, b) => a.position - b.position);
+  for (const mod of modules) {
+    mod.units.sort((a, b) => a.position - b.position);
+  }
+
+  return { modules, units };
+}
+
+/** Reads locked module & unit syllabus outline for un-enrolled viewers of a published marketplace course. */
+export async function getCourseSyllabusPreview(
+  client: Pick<SupabaseClient, 'rpc'>,
+  courseId: string,
+): Promise<CourseModule[]> {
+  requireUuid(courseId);
+  const { data, error } = await client.rpc('get_course_syllabus_preview', { p_course_id: courseId });
+  if (error || !Array.isArray(data) || data.length === 0) {
+    return [];
+  }
+  return parseSyllabusPreviewRows(data).modules;
+}
+
 /** Loads a course inside a workspace for either an author (drafts included) or learner (modules + completions). */
 export async function getCourseWorkspaceView(
   client: CourseClient,
@@ -378,9 +437,29 @@ export async function getCourseWorkspaceView(
       membershipRes?.data &&
       AUTHOR_ROLES.has(String((membershipRes.data as Record<string, unknown>).role)),
   );
+  const isEnrolled = Boolean(enrollRes.data);
   const rawUnits: unknown[] = Array.isArray(unitsRes.data) ? unitsRes.data : [];
-  const units: CourseUnit[] = rawUnits.map((raw: unknown) => parseUnit(raw, { isAuthor }));
-  const unitIds = units.map((u) => u.id);
+  let units: CourseUnit[] = rawUnits.map((raw: unknown) => parseUnit(raw, { isAuthor }));
+  let modules = groupUnitsByModule(modulesRes.data ?? [], units);
+
+  if (
+    !isAuthor &&
+    !isEnrolled &&
+    units.length === 0 &&
+    summary.status === 'published' &&
+    (summary.visibility === 'marketplace' || summary.visibility === 'unlisted')
+  ) {
+    const previewRes = await client.rpc('get_course_syllabus_preview', { p_course_id: courseId });
+    if (!previewRes.error && Array.isArray(previewRes.data) && previewRes.data.length > 0) {
+      const parsedPreview = parseSyllabusPreviewRows(previewRes.data);
+      units = parsedPreview.units;
+      modules = (modulesRes.data?.length ?? 0) > 0
+        ? groupUnitsByModule(modulesRes.data ?? [], units)
+        : parsedPreview.modules;
+    }
+  }
+
+  const unitIds = units.filter((u) => !u.content?.syllabusLocked).map((u) => u.id);
 
   let completedUnitIds: string[] = [];
   if (unitIds.length > 0) {
@@ -397,10 +476,10 @@ export async function getCourseWorkspaceView(
   return {
     course: {
       ...summary,
-      modules: groupUnitsByModule(modulesRes.data ?? [], units),
+      modules,
     },
     isAuthor,
-    isEnrolled: Boolean(enrollRes.data),
+    isEnrolled,
     completedUnitIds,
   };
 }

@@ -32,6 +32,7 @@
     "ai": "^7.0.181",
     "dd-trace": "^6.26.0",
     "discord-api-types": "^0.38.60",
+    "livekit-server-sdk": "^2.20.1",
     "nestjs-zod": "^5.6.0",
     "posthog-node": "^6.0.6",
     "reflect-metadata": "^0.2.2",

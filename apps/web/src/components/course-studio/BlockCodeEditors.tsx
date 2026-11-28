@@ -20,11 +20,21 @@ export function AuthorCodeBlockEditor({
   const [running, setRunning] = useState(false);
   const [testResult, setTestResult] = useState<CodeExecutionResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+  const testCases = block.testCases ?? (block.expectedStdout.trim()
+    ? [{ id: 'legacy-case-1', name: 'Case 1', stdin: '', expectedStdout: block.expectedStdout, hidden: false, weight: 1 }]
+    : []);
+
+  const updateTestCases = (nextCases: typeof testCases) => {
+    onUpdate({
+      testCases: nextCases,
+      expectedStdout: nextCases.find((testCase) => !testCase.hidden)?.expectedStdout ?? '',
+    });
+  };
 
   const runAuthorTest = async () => {
     setRunning(true);
     setTestError(null);
-    const hasExpected = block.expectedStdout.trim().length > 0;
+    const hasExpected = testCases.length > 0;
     try {
       const response = await authorizedApiFetch(
         hasExpected ? '/v1/code-execution/run-tests' : '/v1/code-execution/run',
@@ -35,15 +45,13 @@ export function AuthorCodeBlockEditor({
               ? {
                   language: block.language,
                   code: block.starterCode,
-                  testCases: [
-                    {
-                      name: 'Author Check',
-                      stdin: '',
-                      expectedStdout: block.expectedStdout,
-                      hidden: false,
-                      weight: 1,
-                    },
-                  ],
+                  testCases: testCases.map(({ name, stdin, expectedStdout, hidden, weight }) => ({
+                    name,
+                    stdin,
+                    expectedStdout,
+                    hidden,
+                    weight,
+                  })),
                   timeLimitSeconds: 15,
                 }
               : {
@@ -83,13 +91,9 @@ export function AuthorCodeBlockEditor({
             </option>
           ))}
         </select>
-        <input
-          value={block.expectedStdout}
-          onChange={(e) => onUpdate({ expectedStdout: e.target.value })}
-          placeholder="Expected stdout (optional)"
-          aria-label="Expected stdout"
-          className="min-h-10 rounded-xl border border-border bg-background px-3 text-sm"
-        />
+        <div className="flex items-center rounded-xl border border-border bg-background px-3 text-xs text-muted-ink">
+          {testCases.length} test {testCases.length === 1 ? 'case' : 'cases'} · {testCases.filter((testCase) => testCase.hidden).length} hidden
+        </div>
         <button
           type="button"
           disabled={running || !block.starterCode.trim()}
@@ -110,6 +114,80 @@ export function AuthorCodeBlockEditor({
           height={220}
         />
       </div>
+
+      <section className="rounded-2xl border border-border bg-background p-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-xs font-black text-foreground">Test cases</h4>
+            <p className="mt-0.5 text-[10px] text-muted-ink">Public cases teach; hidden cases grade without exposing expected answers.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateTestCases([...testCases, {
+              id: globalThis.crypto?.randomUUID?.() ?? `case-${Date.now()}`,
+              name: `Case ${testCases.length + 1}`,
+              stdin: '',
+              expectedStdout: '',
+              hidden: false,
+              weight: 1,
+            }])}
+            className="rounded-lg border border-primary/25 bg-accent-lavender px-3 py-1.5 text-[11px] font-black text-primary"
+          >
+            + Add case
+          </button>
+        </div>
+        {testCases.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border p-5 text-center text-xs text-muted-ink">No tests yet. Add a public example or a hidden grading case.</div>
+        ) : (
+          <div className="space-y-2">
+            {testCases.map((testCase, index) => (
+              <div key={testCase.id} className="rounded-xl border border-border bg-surface p-3">
+                <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
+                  <input
+                    value={testCase.name}
+                    onChange={(event) => updateTestCases(testCases.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))}
+                    aria-label={`Test case ${index + 1} name`}
+                    className="min-h-9 rounded-lg border border-border bg-background px-3 text-xs font-bold"
+                  />
+                  <label className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-border px-3 text-[11px] font-bold">
+                    <input
+                      type="checkbox"
+                      checked={testCase.hidden}
+                      onChange={(event) => updateTestCases(testCases.map((item, itemIndex) => itemIndex === index ? { ...item, hidden: event.target.checked } : item))}
+                    />
+                    Hidden
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => updateTestCases(testCases.filter((_, itemIndex) => itemIndex !== index))}
+                    className="min-h-9 rounded-lg border border-rose-200 px-3 text-[11px] font-bold text-rose-700"
+                  >
+                    Remove
+                  </button>
+                </div>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <textarea
+                    value={testCase.stdin}
+                    onChange={(event) => updateTestCases(testCases.map((item, itemIndex) => itemIndex === index ? { ...item, stdin: event.target.value } : item))}
+                    rows={3}
+                    aria-label={`${testCase.name} input`}
+                    placeholder="Input (stdin)"
+                    className="rounded-lg border border-border bg-background p-2 font-mono text-xs"
+                  />
+                  <textarea
+                    value={testCase.expectedStdout}
+                    onChange={(event) => updateTestCases(testCases.map((item, itemIndex) => itemIndex === index ? { ...item, expectedStdout: event.target.value } : item))}
+                    rows={3}
+                    aria-label={`${testCase.name} expected output`}
+                    placeholder="Expected output"
+                    className="rounded-lg border border-border bg-background p-2 font-mono text-xs"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {(testResult || testError) && (
         <div

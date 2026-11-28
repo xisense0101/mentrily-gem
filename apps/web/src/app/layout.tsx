@@ -41,6 +41,10 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
       className={`${sans.variable} ${display.variable} ${mono.variable}`}
       suppressHydrationWarning
     >
+      <head>
+        <link rel="preconnect" href="https://cdn.jsdelivr.net" crossOrigin="anonymous" />
+        <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
+      </head>
       <body data-sidebar-collapsed={initialCollapsed ? 'true' : 'false'}>
         <AppProviders initialSidebarCollapsed={initialCollapsed}>{children}</AppProviders>
       </body>

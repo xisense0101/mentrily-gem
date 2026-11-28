@@ -61,7 +61,11 @@ export default async function WorkspaceLivePage({ params }: { params: Promise<{ 
           </div>
           <EditorialIllustration name="video-call" accent="warm" className="h-36 w-auto shrink-0 sm:h-40" />
         </div>
-        <VideoWebinarConsole organizationId={workspace.organizationId} initialSessions={initialSessions} />
+        <VideoWebinarConsole
+          workspaceSlug={workspace.slug}
+          organizationId={workspace.organizationId}
+          initialSessions={initialSessions}
+        />
       </div>
     </AppShell>
   );

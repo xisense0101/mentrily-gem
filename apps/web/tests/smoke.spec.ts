@@ -24,6 +24,76 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY ?? ROOT_ENV.SUPABASE_S
 const PUBLIC_ROUTES = ['/', '/marketplace', '/sign-in', '/lab/web'] as const;
 const WORKSPACE_ROUTES = ['builder', 'labs', 'exam', 'live', 'admin'] as const;
 
+test('HR exam camera switches feeds and stays draggable inside the viewport', async ({ page }) => {
+  await page.addInitScript(() => {
+    const createMockCamera = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 360;
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.fillStyle = '#30133f';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = '#ffffff';
+        context.font = 'bold 32px sans-serif';
+        context.fillText('Candidate camera', 168, 190);
+      }
+      return canvas.captureStream(5);
+    };
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => createMockCamera(),
+        getDisplayMedia: async () => createMockCamera(),
+      },
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/demo/exam?mode=hr_live_interview', { waitUntil: 'networkidle' });
+  // The UI interaction does not depend on host camera hardware being available in CI.
+  await page.getByRole('button', { name: 'Continue without hardware' }).click();
+
+  const pip = page.getByTestId('exam-camera-pip');
+  await expect(pip).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show your camera' })).toBeVisible();
+  await page.getByRole('button', { name: 'Show your camera' }).click();
+  await expect(page.getByRole('button', { name: 'Show interviewer camera' })).toBeVisible();
+
+  const before = await pip.boundingBox();
+  expect(before).not.toBeNull();
+  await page.mouse.move(before!.x + 28, before!.y + 50);
+  await page.mouse.down();
+  await page.mouse.move(180, 190, { steps: 8 });
+  await page.mouse.up();
+
+  const after = await pip.boundingBox();
+  expect(after).not.toBeNull();
+  expect(after!.x).toBeGreaterThanOrEqual(11);
+  expect(after!.y).toBeGreaterThanOrEqual(11);
+  expect(after!.x + after!.width).toBeLessThanOrEqual(1280 - 11);
+  expect(after!.y + after!.height).toBeLessThanOrEqual(800 - 11);
+  expect(Math.abs(after!.x - before!.x)).toBeGreaterThan(100);
+
+  await pip.focus();
+  await page.keyboard.press('Home');
+  const reset = await pip.boundingBox();
+  expect(reset).not.toBeNull();
+  expect(reset!.x).toBeGreaterThan(after!.x);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(pip).toBeVisible();
+  const mobile = await pip.boundingBox();
+  expect(mobile).not.toBeNull();
+  expect(mobile!.x).toBeGreaterThanOrEqual(11);
+  expect(mobile!.y).toBeGreaterThanOrEqual(11);
+  expect(mobile!.x + mobile!.width).toBeLessThanOrEqual(390 - 11);
+  expect(mobile!.y + mobile!.height).toBeLessThanOrEqual(844 - 11);
+  const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(horizontalOverflow).toBeLessThanOrEqual(4);
+});
+
 async function assertCleanLayout(page: import('@playwright/test').Page, route: string, errors: string[]) {
   await page.setViewportSize({ width: 1440, height: 900 });
   const response = await page.goto(route, { waitUntil: 'domcontentloaded' });
@@ -173,6 +243,7 @@ test('authenticated Supabase user signs in, creates a workspace, authors a cours
 
     // Verify hybrid Proctoring Room (Postgres session + Supabase Realtime / Go WS signal ingestion)
     await page.goto(`/w/${slug}/exam`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Practice / Sandbox' }).click();
     await page.getByRole('button', { name: /Start Live DB Session/ }).click();
     await expect(page.getByText(/Live Postgres proctoring session initialized/)).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Connect Live Proctor' }).click();

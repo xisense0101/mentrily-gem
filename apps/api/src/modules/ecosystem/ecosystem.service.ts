@@ -1,5 +1,18 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Body, Controller, Get, Inject, Injectable, Param, Post, Query, Req } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  Injectable,
+  Param,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   type CreateApiKeyInput,
@@ -8,9 +21,14 @@ import {
   PluginManifestSchema,
 } from '@mentrily/contracts';
 import { z } from 'zod';
-import { Public, type RequestPrincipal } from '../../common/api-auth.guard.js';
+import type { RequestPrincipal } from '../../common/api-auth.guard.js';
 import { getSupabaseAdminClient } from '../../common/supabase-admin.js';
-import { MANAGER_WORKSPACE_ROLES, verifyWorkspaceAccess } from '../../common/tenant-access.js';
+import {
+  ALL_MEMBER_ROLES,
+  MANAGER_WORKSPACE_ROLES,
+  assertPrincipalScope,
+  verifyWorkspaceAccess,
+} from '../../common/tenant-access.js';
 import { parseWithBadRequest } from '../../common/zod-body.js';
 
 export interface StoredApiKeyRecord {
@@ -24,14 +42,12 @@ export interface StoredApiKeyRecord {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PLUGIN_ID_SCHEMA = z.string().regex(/^[a-z0-9][a-z0-9._-]{1,80}$/);
+const DEFAULT_ORG_PLUGIN_BUCKET = '__default__';
 
-@Injectable()
-export class EcosystemService {
-  private readonly apiKeys: StoredApiKeyRecord[] = [];
-  private readonly plugins = new Map<string, PluginManifest>();
-
-  constructor() {
-    this.plugins.set(
+function createDefaultPluginMap(): Map<string, PluginManifest> {
+  return new Map<string, PluginManifest>([
+    [
       'acme.canvas-sync',
       PluginManifestSchema.parse({
         id: 'acme.canvas-sync',
@@ -48,7 +64,23 @@ export class EcosystemService {
           },
         ],
       }),
-    );
+    ],
+  ]);
+}
+
+@Injectable()
+export class EcosystemService {
+  private readonly apiKeys: StoredApiKeyRecord[] = [];
+  private readonly plugins = new Map<string, Map<string, PluginManifest>>();
+
+  private getOrCreateOrgPluginMap(organizationId?: string): Map<string, PluginManifest> {
+    const bucketKey = organizationId?.trim() || DEFAULT_ORG_PLUGIN_BUCKET;
+    let orgPlugins = this.plugins.get(bucketKey);
+    if (!orgPlugins) {
+      orgPlugins = createDefaultPluginMap();
+      this.plugins.set(bucketKey, orgPlugins);
+    }
+    return orgPlugins;
   }
 
   /** Issues prefix-hashed mnt_live_* key; returns plaintext secret ONCE while retaining only SHA-256 hash. */
@@ -151,13 +183,17 @@ export class EcosystemService {
     if (!supabase || !UUID_PATTERN.test(organizationId) || !UUID_PATTERN.test(keyId)) {
       return { revoked: idx !== -1 };
     }
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('workspace_api_keys')
       .update({ revoked_at: new Date().toISOString() })
       .eq('id', keyId)
       .eq('organization_id', organizationId)
-      .is('revoked_at', null);
-    return { revoked: !error };
+      .is('revoked_at', null)
+      .select('id');
+    if (error) {
+      return { revoked: idx !== -1 };
+    }
+    return { revoked: Boolean(data && data.length > 0) || idx !== -1 };
   }
 
   verifyScopedApiKey(rawCandidate: string) {
@@ -198,15 +234,15 @@ export class EcosystemService {
     };
   }
 
-  listPlugins() {
-    return Array.from(this.plugins.values());
+  listPlugins(organizationId?: string) {
+    return Array.from(this.getOrCreateOrgPluginMap(organizationId).values());
   }
 
   async listPluginsFromDb(organizationId?: string): Promise<PluginManifest[]> {
-    const defaults = this.listPlugins();
+    const orgPlugins = this.listPlugins(organizationId);
     const supabase = getSupabaseAdminClient();
     if (!supabase || !organizationId || !UUID_PATTERN.test(organizationId)) {
-      return defaults;
+      return orgPlugins;
     }
     const { data, error } = await supabase
       .from('workspace_plugins')
@@ -215,10 +251,10 @@ export class EcosystemService {
       .eq('enabled', true)
       .order('created_at', { ascending: false });
     if (error || !Array.isArray(data) || data.length === 0) {
-      return defaults;
+      return orgPlugins;
     }
     const merged = new Map<string, PluginManifest>();
-    for (const item of defaults) merged.set(item.id, item);
+    for (const item of orgPlugins) merged.set(item.id, item);
     for (const row of data) {
       const parsed = PluginManifestSchema.safeParse(row.manifest);
       if (parsed.success) merged.set(parsed.data.id, parsed.data);
@@ -226,9 +262,17 @@ export class EcosystemService {
     return Array.from(merged.values());
   }
 
-  registerPlugin(rawManifest: unknown) {
+  registerPlugin(rawManifest: unknown, organizationId?: string) {
     const manifest = parseWithBadRequest(PluginManifestSchema, rawManifest);
-    this.plugins.set(manifest.id, manifest);
+    const bodyOrg =
+      rawManifest &&
+      typeof rawManifest === 'object' &&
+      'organizationId' in rawManifest &&
+      typeof (rawManifest as { organizationId?: unknown }).organizationId === 'string'
+        ? (rawManifest as { organizationId: string }).organizationId
+        : undefined;
+    const targetOrg = organizationId ?? bodyOrg;
+    this.getOrCreateOrgPluginMap(targetOrg).set(manifest.id, manifest);
     return {
       registered: true,
       sandboxMode: 'iframe_postMessage_and_quickjs_wasm',
@@ -253,6 +297,34 @@ export class EcosystemService {
     );
     return !error;
   }
+
+  async uninstallPlugin(organizationId: string, pluginId: string) {
+    const removedFromMemory = this.getOrCreateOrgPluginMap(organizationId).delete(pluginId);
+    const supabase = getSupabaseAdminClient();
+    if (!supabase || !UUID_PATTERN.test(organizationId)) {
+      return {
+        uninstalled: removedFromMemory,
+        pluginId,
+        removedFromMemory,
+        removedFromDb: false,
+      };
+    }
+
+    const { data, error } = await supabase
+      .from('workspace_plugins')
+      .delete()
+      .eq('organization_id', organizationId)
+      .eq('plugin_id', pluginId)
+      .select('id');
+
+    const removedFromDb = !error && Array.isArray(data) && data.length > 0;
+    return {
+      uninstalled: removedFromDb || removedFromMemory,
+      pluginId,
+      removedFromMemory,
+      removedFromDb,
+    };
+  }
 }
 
 @ApiTags('Vertical SaaS Ecosystem')
@@ -267,8 +339,18 @@ export class EcosystemController {
     @Req() req?: { principal?: RequestPrincipal },
   ) {
     const targetOrg = organizationId ?? req?.principal?.orgId;
-    if (req !== undefined && targetOrg) {
-      await verifyWorkspaceAccess(req.principal, targetOrg, MANAGER_WORKSPACE_ROLES);
+    if (req !== undefined) {
+      if (!req.principal) {
+        throw new UnauthorizedException('Authentication required');
+      }
+      if (targetOrg) {
+        await verifyWorkspaceAccess(req.principal, targetOrg, MANAGER_WORKSPACE_ROLES, 'analytics:read');
+      } else {
+        assertPrincipalScope(req.principal, 'analytics:read');
+        if (req.principal.role !== 'admin' && !req.principal.isDevPreview) {
+          throw new BadRequestException('organizationId query parameter is required');
+        }
+      }
     }
     return { keys: await this.service.listApiKeysFromDb(targetOrg) };
   }
@@ -278,7 +360,7 @@ export class EcosystemController {
   async createKey(@Body() body: unknown, @Req() req?: { principal?: RequestPrincipal }) {
     const input = parseWithBadRequest(CreateApiKeySchema, body);
     if (req !== undefined) {
-      await verifyWorkspaceAccess(req.principal, input.organizationId, MANAGER_WORKSPACE_ROLES);
+      await verifyWorkspaceAccess(req.principal, input.organizationId, MANAGER_WORKSPACE_ROLES, 'courses:write');
     }
     const { _record, ...created } = this.service.createScopedApiKey(input);
     const saved = await this.service.persistApiKeyRecord(_record, req?.principal?.sub);
@@ -297,7 +379,7 @@ export class EcosystemController {
   ) {
     const parsed = parseWithBadRequest(z.object({ organizationId: z.string().uuid() }), body);
     if (req !== undefined) {
-      await verifyWorkspaceAccess(req.principal, parsed.organizationId, MANAGER_WORKSPACE_ROLES);
+      await verifyWorkspaceAccess(req.principal, parsed.organizationId, MANAGER_WORKSPACE_ROLES, 'courses:write');
     }
     return this.service.revokeApiKey(parsed.organizationId, keyId);
   }
@@ -309,11 +391,28 @@ export class EcosystemController {
     return this.service.verifyScopedApiKeyWithDb(parsed.apiKey);
   }
 
-  @Public()
   @Get('plugins')
   @ApiOperation({ summary: 'List registered sandboxed mentrily-plugin.json extensions' })
-  listPlugins(@Query('organizationId') organizationId?: string) {
-    return this.service.listPluginsFromDb(organizationId).then((plugins) => ({ plugins }));
+  async listPlugins(
+    @Query('organizationId') organizationId?: string,
+    @Req() req?: { principal?: RequestPrincipal },
+  ) {
+    const targetOrg = organizationId ?? req?.principal?.orgId;
+    if (req !== undefined) {
+      if (!req.principal) {
+        throw new UnauthorizedException('Authentication required');
+      }
+      if (targetOrg) {
+        await verifyWorkspaceAccess(req.principal, targetOrg, ALL_MEMBER_ROLES, 'analytics:read');
+      } else {
+        assertPrincipalScope(req.principal, 'analytics:read');
+        if (req.principal.role !== 'admin' && !req.principal.isDevPreview) {
+          throw new BadRequestException('organizationId query parameter is required');
+        }
+      }
+    }
+    const plugins = await this.service.listPluginsFromDb(targetOrg);
+    return { plugins };
   }
 
   @Post('plugins')
@@ -323,11 +422,35 @@ export class EcosystemController {
       body && typeof body === 'object' && 'organizationId' in body && typeof (body as { organizationId?: unknown }).organizationId === 'string'
         ? (body as { organizationId: string }).organizationId
         : req?.principal?.orgId;
-    if (req !== undefined && rawOrg) {
-      await verifyWorkspaceAccess(req.principal, rawOrg, MANAGER_WORKSPACE_ROLES);
+    if (req !== undefined) {
+      if (!rawOrg) {
+        throw new BadRequestException('organizationId is required to install a workspace plugin');
+      }
+      await verifyWorkspaceAccess(req.principal, rawOrg, MANAGER_WORKSPACE_ROLES, 'courses:write');
     }
-    const result = this.service.registerPlugin(body);
+    const result = this.service.registerPlugin(body, rawOrg);
     const saved = await this.service.persistPluginToDb(rawOrg, result.manifest, req?.principal?.sub);
     return { ...result, persisted: saved };
+  }
+
+  @Delete('plugins/:pluginId')
+  @ApiOperation({ summary: 'Uninstall a registered workspace plugin extension' })
+  async uninstallPlugin(
+    @Param('pluginId') pluginId: string,
+    @Query('organizationId') queryOrg?: string,
+    @Body() body?: unknown,
+    @Req() req?: { principal?: RequestPrincipal },
+  ) {
+    const validPluginId = parseWithBadRequest(PLUGIN_ID_SCHEMA, pluginId);
+    const bodyOrg =
+      body && typeof body === 'object' && 'organizationId' in body
+        ? (body as { organizationId?: unknown }).organizationId
+        : undefined;
+    const rawOrg = queryOrg ?? bodyOrg ?? req?.principal?.orgId;
+    const organizationId = parseWithBadRequest(z.string().uuid(), rawOrg);
+    if (req !== undefined) {
+      await verifyWorkspaceAccess(req.principal, organizationId, MANAGER_WORKSPACE_ROLES, 'courses:write');
+    }
+    return this.service.uninstallPlugin(organizationId, validPluginId);
   }
 }

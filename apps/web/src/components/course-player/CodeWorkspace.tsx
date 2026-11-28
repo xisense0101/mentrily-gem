@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { usePathname } from 'next/navigation';
 import {
   COMPILER_LANGUAGE_CATALOG,
   type CodeExecutionResult,
@@ -16,12 +17,21 @@ import { TerminalWindowIcon } from '@phosphor-icons/react/dist/ssr/TerminalWindo
 import { authorizedApiFetch } from '@/lib/supabase/browser';
 import { MonacoCodeEditor } from './MonacoCodeEditor';
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ATTEMPTS_STORAGE_PREFIX = 'mentrily_attempts_v1:';
+
 export interface CodeWorkspaceProps {
+  unitId?: string;
+  demoMode?: boolean;
   language: string;
   initialCode: string;
   expectedStdout?: string;
   testCases?: LessonCodeTestCase[];
   title?: string;
+  readOnly?: boolean;
+  onCodeChange?: (code: string) => void;
+  onLanguageChange?: (language: string) => void;
+  onExecutionResult?: (result: CodeExecutionResult) => void;
   onSubmitPassed?: () => void | Promise<void>;
   onAttemptRecorded?: (attempt: { summary: string; passed: boolean; timestamp: string }) => void;
 }
@@ -42,14 +52,21 @@ const FILE_EXTENSIONS: Record<string, string> = {
 };
 
 export function CodeWorkspace({
+  unitId,
+  demoMode = false,
   language,
   initialCode,
   expectedStdout = '',
   testCases: configuredTestCases = [],
   title = 'Code Editor',
+  readOnly = false,
+  onCodeChange,
+  onLanguageChange,
+  onExecutionResult,
   onSubmitPassed,
   onAttemptRecorded,
 }: CodeWorkspaceProps) {
+  const pathname = usePathname();
   const [activeLanguage, setActiveLanguage] = useState(language);
   const [code, setCode] = useState(initialCode);
   const [stdin, setStdin] = useState('');
@@ -72,11 +89,17 @@ export function CodeWorkspace({
 
   useEffect(() => {
     setActiveLanguage(language);
+  }, [language]);
+
+  useEffect(() => {
     setCode(initialCode);
+  }, [initialCode]);
+
+  useEffect(() => {
     setResult(null);
     setError(null);
     setSelectedTestCase(0);
-  }, [language, initialCode]);
+  }, [unitId]);
 
   useEffect(() => {
     if (!resizingDrawer) return;
@@ -108,36 +131,50 @@ export function CodeWorkspace({
         ? [{ id: 'legacy-case-1', name: 'Case 1', stdin, expectedStdout, hidden: false, weight: 1 }]
         : [];
     const hasExpected = authoredTestCases.length > 0;
-    const useTestSuite = hasExpected && (mode === 'submit' || drawerTab === 'test_cases');
+    const isDemo =
+      demoMode ||
+      Boolean(pathname?.startsWith('/demo')) ||
+      (typeof window !== 'undefined' && window.location.pathname.startsWith('/demo'));
+    const canSubmitToUnit = mode === 'submit' && Boolean(unitId && UUID_PATTERN.test(unitId)) && !isDemo;
+    const useTestSuite = canSubmitToUnit || (hasExpected && (mode === 'submit' || drawerTab === 'test_cases'));
 
     try {
-      const response = await authorizedApiFetch(
-        useTestSuite ? '/v1/code-execution/run-tests' : '/v1/code-execution/run',
-        {
-          method: 'POST',
-          body: JSON.stringify(
-            useTestSuite
-              ? {
-                  language: activeLanguage,
-                  code,
-                  testCases: authoredTestCases.map(({ name, stdin: caseInput, expectedStdout: expected, hidden, weight }) => ({
-                    name,
-                    stdin: caseInput,
-                    expectedStdout: expected,
-                    hidden,
-                    weight,
-                  })),
-                  timeLimitSeconds: 15,
-                }
-              : {
-                  language: activeLanguage,
-                  code,
-                  stdin,
-                  timeLimitSeconds: 10,
-                },
-          ),
-        },
-      );
+      const endpoint = canSubmitToUnit
+        ? '/v1/code-execution/submit-unit'
+        : useTestSuite
+          ? '/v1/code-execution/run-tests'
+          : '/v1/code-execution/run';
+
+      const body = canSubmitToUnit
+        ? {
+            unitId,
+            language: activeLanguage,
+            code,
+          }
+        : useTestSuite
+          ? {
+              language: activeLanguage,
+              code,
+              testCases: authoredTestCases.map(({ name, stdin: caseInput, expectedStdout: expected, hidden, weight }) => ({
+                name,
+                stdin: caseInput,
+                expectedStdout: expected,
+                hidden,
+                weight,
+              })),
+              timeLimitSeconds: 15,
+            }
+          : {
+              language: activeLanguage,
+              code,
+              stdin,
+              timeLimitSeconds: 10,
+            };
+
+      const response = await authorizedApiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
 
       if (!response.ok) {
         throw new Error(`Execution service returned HTTP ${response.status}`);
@@ -145,19 +182,37 @@ export function CodeWorkspace({
 
       const data = (await response.json()) as CodeExecutionResult;
       setResult(data);
+      onExecutionResult?.(data);
       setDrawerOpen(true);
-      if (useTestSuite) {
+      if (useTestSuite && (data.tests?.length || hasExpected)) {
         setDrawerTab('test_cases');
       } else {
         setDrawerTab('terminal');
       }
 
       const passed = data.verdict === 'ACCEPTED';
-      onAttemptRecorded?.({
-        summary: `${mode === 'submit' ? 'Submit' : 'Run'} (${activeLanguage}) · ${data.verdict.replaceAll('_', ' ')}`,
+      const countLabel =
+        typeof data.passedCount === 'number' && typeof data.totalCount === 'number' && data.totalCount > 0
+          ? ` (${data.passedCount}/${data.totalCount})`
+          : '';
+      const attempt = {
+        summary: `${mode === 'submit' ? 'Submit' : 'Run'} (${activeLanguage}) · ${data.verdict.replaceAll('_', ' ')}${countLabel}`,
         passed,
         timestamp: new Date().toLocaleTimeString(),
-      });
+      };
+      if (onAttemptRecorded) {
+        onAttemptRecorded(attempt);
+      } else if (unitId && typeof window !== 'undefined') {
+        try {
+          const storageKey = `${ATTEMPTS_STORAGE_PREFIX}${unitId}`;
+          const existingRaw = window.localStorage.getItem(storageKey);
+          const existing = existingRaw ? (JSON.parse(existingRaw) as unknown[]) : [];
+          const next = Array.isArray(existing) ? [attempt, ...existing].slice(0, 50) : [attempt];
+          window.localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota or parse issues cleanly
+        }
+      }
 
       if (mode === 'submit' && passed) {
         await onSubmitPassed?.();
@@ -218,9 +273,14 @@ export function CodeWorkspace({
           <span className="truncate text-[11px] font-black uppercase tracking-wider text-muted-ink">{title}</span>
           <select
             value={activeLanguage}
-            onChange={(e) => setActiveLanguage(e.target.value)}
+            disabled={readOnly}
+            onChange={(e) => {
+              const nextLang = e.target.value;
+              setActiveLanguage(nextLang);
+              onLanguageChange?.(nextLang);
+            }}
             aria-label="Programming language"
-            className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-bold text-foreground outline-none transition focus:border-primary"
+            className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-bold text-foreground outline-none transition focus:border-primary disabled:opacity-60"
           >
             {!hasKnownLang && <option value={activeLanguage}>{activeLanguage}</option>}
             {languageOptions.map(([key, meta]) => (
@@ -256,8 +316,12 @@ export function CodeWorkspace({
       <div className="min-h-[160px] flex-1 overflow-hidden">
         <MonacoCodeEditor
           value={code}
-          onChange={setCode}
+          onChange={(next) => {
+            setCode(next);
+            onCodeChange?.(next);
+          }}
           language={activeLanguage}
+          readOnly={readOnly}
           ariaLabel={`${title} Monaco editor`}
           height="100%"
         />
@@ -370,82 +434,127 @@ export function CodeWorkspace({
                     No expected output test case configured. Use Execute or Terminal to inspect stdout.
                   </p>
                 ) : (
-                  <div className="flex h-full min-h-0 gap-2.5">
+                  <div className="flex h-full min-h-0 flex-col gap-4 sm:flex-row sm:gap-6">
                     <div
-                      className="flex w-32 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border pr-2 sm:w-40"
+                      className="flex w-full shrink-0 flex-col gap-2.5 sm:w-44 lg:w-52"
                       role="tablist"
                       aria-label="Test cases"
                     >
-                      {displayTestCases.map((testCase, index) => (
-                        <button
-                          key={`${testCase.name}-${index}`}
-                          type="button"
-                          role="tab"
-                          aria-selected={selectedTestCase === index}
-                          onClick={() => setSelectedTestCase(index)}
-                          className={`flex min-h-8 w-full items-center justify-between gap-1.5 rounded-lg border px-2.5 text-left text-[11px] font-bold transition ${
-                            selectedTestCase === index
-                              ? 'border-[#f77621]/40 bg-[#fff4ee] text-[#c2540a] shadow-xs'
-                              : 'border-border bg-background text-muted-ink hover:text-foreground'
-                          }`}
-                        >
-                          <span className="truncate">
-                            {testCase.hidden ? `Hidden ${index + 1}` : testCase.name || `Case ${index + 1}`}
+                      <div className="flex flex-wrap gap-2 sm:flex-col">
+                        {displayTestCases.map((testCase, index) => {
+                          const isSelected = selectedTestCase === index;
+                          let caseStyle =
+                            'border-border bg-surface text-muted-ink hover:bg-surface-muted hover:text-foreground';
+                          if (result) {
+                            caseStyle = testCase.passed
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'border-rose-200 bg-rose-50 text-rose-700';
+                          }
+                          if (isSelected) {
+                            caseStyle = 'border-[#e67e22] bg-[#e67e22] text-white shadow-xs';
+                          }
+                          return (
+                            <button
+                              key={`${testCase.name}-${index}`}
+                              type="button"
+                              role="tab"
+                              aria-selected={isSelected}
+                              onClick={() => setSelectedTestCase(index)}
+                              className={`flex min-w-[76px] flex-1 items-center justify-center rounded-lg border px-3 py-2 text-[11px] font-bold transition-all sm:flex-none sm:justify-between ${caseStyle}`}
+                            >
+                              <span className="truncate">
+                                {testCase.hidden ? `Hidden ${index + 1}` : `Case ${index + 1}`}
+                              </span>
+                              {result && (
+                                <span
+                                  className={`hidden size-2 shrink-0 rounded-full sm:inline-block ${
+                                    isSelected
+                                      ? 'bg-white'
+                                      : testCase.passed
+                                        ? 'bg-emerald-500'
+                                        : 'bg-rose-500'
+                                  }`}
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {result && totalCount > 0 && (
+                        <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-3 py-2">
+                          <span className="text-[11px] font-bold text-emerald-700">PASSED</span>
+                          <span className="text-xs font-black text-emerald-800">
+                            {passedCount} / {totalCount}
                           </span>
-                          <span
-                            className={`size-2 shrink-0 rounded-full ${
-                              result
-                                ? testCase.passed
-                                  ? 'bg-emerald-500'
-                                  : 'bg-rose-500'
-                                : 'bg-muted-ink/30'
-                            }`}
-                          />
-                        </button>
-                      ))}
+                        </div>
+                      )}
                     </div>
 
                     {selectedTest && (
-                      <div className="min-w-0 flex-1 space-y-2 overflow-y-auto pr-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-black text-foreground">
-                            {selectedTest.hidden ? `Hidden test ${selectedTestCase + 1}` : selectedTest.name}
-                          </span>
-                          {result && (
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${
-                                selectedTest.passed ? 'bg-emerald-500/15 text-emerald-700' : 'bg-rose-500/15 text-rose-700'
-                              }`}
-                            >
-                              {selectedTest.passed ? 'Passed' : 'Failed'}
-                            </span>
-                          )}
-                        </div>
+                      <div className="min-w-0 flex-1 space-y-3 overflow-y-auto pr-1 pb-4">
                         {selectedTest.hidden ? (
-                          <div className="rounded-lg border border-dashed border-border bg-surface-muted/40 p-2.5 text-xs text-muted-ink">
-                            Hidden test · inputs and expected output stay private. Only its verdict is shown.
+                          <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-border bg-surface-muted/40 p-6 text-center">
+                            <h3 className="text-xs font-black uppercase tracking-wider text-foreground">
+                              Hidden Test Case
+                            </h3>
+                            <p className="text-xs text-muted-ink">
+                              Input and expected output are hidden for this case.
+                            </p>
+                            {result && (
+                              <span
+                                className={`mt-2 rounded-lg px-3 py-1 text-[11px] font-bold uppercase tracking-wider ${
+                                  selectedTest.passed
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-rose-100 text-rose-700'
+                                }`}
+                              >
+                                {selectedTest.passed ? 'Passed' : 'Failed'}
+                              </span>
+                            )}
                           </div>
                         ) : (
-                          <div className="grid gap-1.5">
-                            <div className="rounded-lg border border-border bg-background px-2.5 py-1.5">
-                              <p className="text-[9px] font-black uppercase tracking-wider text-muted-ink">Input</p>
-                              <pre className="mt-0.5 whitespace-pre-wrap font-mono text-[11px] text-foreground">
-                                {(selectedConfiguredTest?.stdin ?? stdin) || '—'}
-                              </pre>
+                          <>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div className="flex flex-col gap-1.5">
+                                <span className="text-[10px] font-black uppercase tracking-wider text-muted-ink">
+                                  Input
+                                </span>
+                                <pre className="whitespace-pre-wrap rounded-xl border border-border/70 bg-surface-muted/70 p-3.5 font-mono text-[13px] text-foreground">
+                                  {(selectedConfiguredTest?.stdin ?? stdin) || '—'}
+                                </pre>
+                              </div>
+                              <div className="flex flex-col gap-1.5">
+                                <span className="text-[10px] font-black uppercase tracking-wider text-muted-ink">
+                                  Expected
+                                </span>
+                                <pre className="whitespace-pre-wrap rounded-xl border border-border/70 bg-surface-muted/70 p-3.5 font-mono text-[13px] text-[#e67e22]">
+                                  {(selectedConfiguredTest?.expectedStdout ?? expectedStdout) || '—'}
+                                </pre>
+                              </div>
                             </div>
-                            <div className="rounded-lg border border-border bg-background px-2.5 py-1.5">
-                              <p className="text-[9px] font-black uppercase tracking-wider text-muted-ink">Expected</p>
-                              <pre className="mt-0.5 whitespace-pre-wrap font-mono text-[11px] text-foreground">
-                                {(selectedConfiguredTest?.expectedStdout ?? expectedStdout) || '—'}
-                              </pre>
+
+                            <div className="flex flex-col gap-1.5">
+                              <span className="text-[10px] font-black uppercase tracking-wider text-muted-ink">
+                                Actual Output
+                              </span>
+                              {result ? (
+                                <pre
+                                  className={`whitespace-pre-wrap rounded-xl border-2 p-3.5 font-mono text-[13px] text-foreground ${
+                                    selectedTest.passed
+                                      ? 'border-emerald-200 bg-emerald-50/30'
+                                      : 'border-rose-200 bg-rose-50/30'
+                                  }`}
+                                >
+                                  {selectedTest.actualStdout || selectedTest.stderr || '—'}
+                                </pre>
+                              ) : (
+                                <div className="flex h-16 items-center justify-center rounded-xl border-2 border-dashed border-border bg-surface text-xs italic text-muted-ink">
+                                  Waiting for execution...
+                                </div>
+                              )}
                             </div>
-                            <div className="rounded-lg border border-border bg-background px-2.5 py-1.5">
-                              <p className="text-[9px] font-black uppercase tracking-wider text-muted-ink">Actual Output</p>
-                              <pre className="mt-0.5 whitespace-pre-wrap font-mono text-[11px] text-foreground">
-                                {result ? selectedTest.actualStdout || selectedTest.stderr || '—' : 'Run Execute or Submit to verify'}
-                              </pre>
-                            </div>
-                          </div>
+                          </>
                         )}
                       </div>
                     )}

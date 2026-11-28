@@ -1,15 +1,19 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import type { LessonBlock } from '@mentrily/contracts';
 import type { SubmitCourseUnitResult } from '@/lib/courses/repository-parsers';
+import { getSupabaseBrowserClient } from '@/lib/supabase/browser';
 import { CaretLeftIcon } from '@phosphor-icons/react/dist/ssr/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/ssr/CaretRight';
 import { CheckCircleIcon } from '@phosphor-icons/react/dist/ssr/CheckCircle';
 import { ClockCounterClockwiseIcon } from '@phosphor-icons/react/dist/ssr/ClockCounterClockwise';
 import { ListIcon } from '@phosphor-icons/react/dist/ssr/List';
+import { LockSimpleIcon } from '@phosphor-icons/react/dist/ssr/LockSimple';
 import { XCircleIcon } from '@phosphor-icons/react/dist/ssr/XCircle';
 import { XIcon } from '@phosphor-icons/react/dist/ssr/X';
+import { PluginSlotRenderer, type PluginSlotSummary } from '@/components/plugins/PluginSlotRenderer';
 import { BlockCanvasRenderer, type UnitSubmissionPayload } from './BlockCanvasRenderer';
 
 export interface CoursePreviewUnit {
@@ -17,6 +21,8 @@ export interface CoursePreviewUnit {
   title: string;
   estimatedMinutes: number;
   blocks: LessonBlock[];
+  locked?: boolean;
+  kind?: string;
 }
 
 export interface CoursePreviewSection {
@@ -31,6 +37,38 @@ interface SessionAttempt {
   timestamp: string;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ATTEMPTS_STORAGE_PREFIX = 'mentrily_attempts_v1:';
+
+function readLocalAttempts(unitId: string): SessionAttempt[] {
+  if (typeof window === 'undefined' || !unitId) return [];
+  try {
+    const raw = window.localStorage.getItem(`${ATTEMPTS_STORAGE_PREFIX}${unitId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SessionAttempt =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as SessionAttempt).summary === 'string' &&
+        typeof (item as SessionAttempt).passed === 'boolean' &&
+        typeof (item as SessionAttempt).timestamp === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalAttempts(unitId: string, attempts: SessionAttempt[]): void {
+  if (typeof window === 'undefined' || !unitId) return;
+  try {
+    window.localStorage.setItem(`${ATTEMPTS_STORAGE_PREFIX}${unitId}`, JSON.stringify(attempts.slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
 interface CoursePreviewPlayerProps {
   courseTitle: string;
   sections: CoursePreviewSection[];
@@ -42,6 +80,12 @@ interface CoursePreviewPlayerProps {
     payload: UnitSubmissionPayload,
   ) => Promise<SubmitCourseUnitResult | null | void> | SubmitCourseUnitResult | null | void;
   syncUnitToUrl?: boolean;
+  demoMode?: boolean;
+  workspaceSlug?: string;
+  organizationId?: string;
+  courseId?: string;
+  plugins?: PluginSlotSummary[];
+  userRole?: string;
   className?: string;
 }
 
@@ -53,8 +97,22 @@ export function CoursePreviewPlayer({
   onCompleteUnit,
   onSubmitUnit,
   syncUnitToUrl = false,
+  demoMode = false,
+  workspaceSlug,
+  organizationId,
+  courseId,
+  plugins,
+  userRole = 'member',
   className = '',
 }: CoursePreviewPlayerProps) {
+  const pathname = usePathname();
+  const routeMatch = pathname?.match(/^\/w\/([^/]+)\/courses\/([^/]+)/);
+  const effectiveWorkspaceSlug = workspaceSlug ?? (routeMatch?.[1] ? decodeURIComponent(routeMatch[1]) : '');
+  const effectiveCourseId = courseId ?? (routeMatch?.[2] ? decodeURIComponent(routeMatch[2]) : undefined);
+  const isDemoMode =
+    demoMode ||
+    Boolean(pathname?.startsWith('/demo')) ||
+    (typeof window !== 'undefined' && window.location.pathname.startsWith('/demo'));
   const units = useMemo(
     () =>
       sections.flatMap((section, sectionIdx) =>
@@ -85,6 +143,82 @@ export function CoursePreviewPlayer({
     units.findIndex((unit) => unit.id === currentId),
   );
   const current = units[currentIndex];
+  const currentUnitId = current?.id;
+
+  useEffect(() => {
+    if (!currentUnitId) return;
+    const localAttempts = readLocalAttempts(currentUnitId);
+    if (localAttempts.length > 0) {
+      setAttemptsByUnit((prev) => ({
+        ...prev,
+        [currentUnitId]: localAttempts,
+      }));
+    }
+
+    if (isDemoMode || !UUID_PATTERN.test(currentUnitId)) return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+
+    let active = true;
+    void (async () => {
+      try {
+        const { data: userData } = await supabase.auth.getUser();
+        const userId = userData.user?.id;
+        if (!userId || !active) return;
+
+        const { data } = await supabase
+          .from('unit_completions')
+          .select('score, responses, completed_at')
+          .eq('unit_id', currentUnitId)
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (!data || !active) return;
+
+        const responses =
+          data.responses && typeof data.responses === 'object' && !Array.isArray(data.responses)
+            ? (data.responses as Record<string, unknown>)
+            : null;
+        const lang = typeof responses?.language === 'string' ? responses.language : null;
+        const passedCount = typeof responses?.passedCount === 'number' ? responses.passedCount : null;
+        const totalCount = typeof responses?.totalCount === 'number' ? responses.totalCount : null;
+        const scoreNum = typeof data.score === 'number' ? data.score : Number(data.score ?? 100);
+        const passed =
+          totalCount !== null && passedCount !== null && totalCount > 0
+            ? passedCount === totalCount
+            : scoreNum >= 100;
+        const summary = lang
+          ? `Submit (${lang}) · ${passedCount ?? 0}/${totalCount ?? 0} (${Math.round(scoreNum)}%)`
+          : `Saved completion · ${Math.round(scoreNum)}%`;
+        const timestamp = data.completed_at
+          ? new Date(String(data.completed_at)).toLocaleString()
+          : 'Saved';
+        const serverAttempt: SessionAttempt = { summary, passed, timestamp };
+
+        setAttemptsByUnit((prev) => {
+          const existing = prev[currentUnitId] ?? readLocalAttempts(currentUnitId);
+          if (
+            existing.some(
+              (a) =>
+                (a.summary === serverAttempt.summary && a.timestamp === serverAttempt.timestamp) ||
+                (lang !== null && a.summary.includes(`(${lang})`) && a.passed === serverAttempt.passed),
+            )
+          ) {
+            return prev;
+          }
+          const merged = [...existing, serverAttempt];
+          writeLocalAttempts(currentUnitId, merged);
+          return { ...prev, [currentUnitId]: merged };
+        });
+      } catch {
+        // Non-fatal completion hydration
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [currentUnitId, isDemoMode]);
 
   const completed = useMemo(
     () => new Set([...completedUnitIds, ...sessionCompletedIds]),
@@ -124,10 +258,15 @@ export function CoursePreviewPlayer({
   };
 
   const recordAttempt = (unitId: string, attempt: SessionAttempt) => {
-    setAttemptsByUnit((prev) => ({
-      ...prev,
-      [unitId]: [attempt, ...(prev[unitId] ?? [])],
-    }));
+    setAttemptsByUnit((prev) => {
+      const existing = prev[unitId] ?? readLocalAttempts(unitId);
+      const next = [attempt, ...existing].slice(0, 50);
+      writeLocalAttempts(unitId, next);
+      return {
+        ...prev,
+        [unitId]: next,
+      };
+    });
   };
 
   const currentAttempts = attemptsByUnit[current.id] ?? [];
@@ -365,14 +504,33 @@ export function CoursePreviewPlayer({
                             {unit.estimatedMinutes} min
                           </span>
                         </span>
-                        {completed.has(unit.id) && (
+                        {unit.locked ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-peach px-2 py-0.5 text-[9px] font-bold uppercase text-accent-warm">
+                            <LockSimpleIcon weight="bold" className="size-2.5" />
+                            Locked
+                          </span>
+                        ) : completed.has(unit.id) ? (
                           <CheckCircleIcon weight="fill" className="size-4 shrink-0 text-emerald-500" />
-                        )}
+                        ) : null}
                       </button>
                     );
                   })}
                 </section>
               ))}
+              {(effectiveWorkspaceSlug || (plugins && plugins.length > 0)) && (
+                <div className="mt-3">
+                  <PluginSlotRenderer
+                    slot="learner.course.drawer"
+                    plugins={plugins}
+                    workspaceSlug={effectiveWorkspaceSlug}
+                    organizationId={organizationId}
+                    courseId={effectiveCourseId}
+                    unitId={current.id}
+                    userRole={userRole}
+                    skipFetch={isDemoMode}
+                  />
+                </div>
+              )}
             </nav>
 
             <div className="border-t border-border p-3.5">
@@ -394,30 +552,109 @@ export function CoursePreviewPlayer({
       )}
 
       <div className="min-w-0 flex-1 overflow-hidden">
-        <BlockCanvasRenderer
-          key={current.id}
-          title={current.title}
-          blocks={current.blocks}
-          leftHeader={leftHeader}
-          leftFooter={leftFooter}
-          activeTab={activeTab}
-          attemptsPanel={attemptsPanel}
-          onComplete={() => markUnitCompleted(current.id)}
-          onSubmitUnit={
-            onSubmitUnit
-              ? async (payload) => {
-                  const res = await onSubmitUnit(current.id, payload);
-                  if (res?.passed) {
-                    setSessionCompletedIds((prev) =>
-                      prev.includes(current.id) ? prev : [...prev, current.id],
-                    );
+        {current.locked ? (
+          <div className="flex h-full min-h-0 flex-col bg-surface">
+            {leftHeader}
+            <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-8">
+              <div className="mx-auto max-w-3xl space-y-5">
+                <div className="rounded-2xl border border-accent-warm/30 bg-accent-peach/55 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1 text-[10px] font-black uppercase tracking-wider text-accent-warm">
+                      <LockSimpleIcon weight="bold" className="size-3.5" />
+                      Syllabus Preview · Locked
+                    </span>
+                    <span className="text-xs font-bold text-muted-ink">
+                      {sections.length} {sections.length === 1 ? 'Module' : 'Modules'} · {units.length}{' '}
+                      {units.length === 1 ? 'Unit' : 'Units'}
+                    </span>
+                  </div>
+                  <h2 className="mt-3 font-display text-2xl font-bold text-foreground">{current.title}</h2>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-ink">
+                    Enroll or purchase this course above to unlock full lesson blocks, interactive labs, code runners,
+                    and graded checkpoints.
+                  </p>
+                </div>
+
+                <div className="space-y-4">
+                  {sections.map((section, sIdx) => (
+                    <section key={section.id} className="rounded-2xl border border-border bg-background/60 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-display text-sm font-bold text-foreground">
+                          {sIdx + 1}. {section.title}
+                        </h3>
+                        <span className="text-[11px] font-semibold text-muted-ink">
+                          {section.units.reduce((sum, u) => sum + u.estimatedMinutes, 0)} min total
+                        </span>
+                      </div>
+                      <ul className="mt-3 space-y-2">
+                        {section.units.map((unit) => {
+                          const isSelected = unit.id === current.id;
+                          return (
+                            <li key={unit.id}>
+                              <button
+                                type="button"
+                                onClick={() => selectUnit(unit.id)}
+                                className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-xs transition ${
+                                  isSelected
+                                    ? 'border-primary bg-accent-lavender/50 font-bold text-foreground'
+                                    : 'border-border bg-surface hover:bg-surface-muted'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-semibold text-foreground">{unit.title}</div>
+                                  <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted-ink">
+                                    <span>{unit.estimatedMinutes} min</span>
+                                    {unit.kind && (
+                                      <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono uppercase">
+                                        {unit.kind.replaceAll('_', ' ')}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-peach px-2.5 py-0.5 text-[10px] font-bold uppercase text-accent-warm">
+                                  <LockSimpleIcon weight="bold" className="size-3" />
+                                  Locked
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
+                  ))}
+                </div>
+              </div>
+            </div>
+            {leftFooter}
+          </div>
+        ) : (
+          <BlockCanvasRenderer
+            key={current.id}
+            title={current.title}
+            unitId={current.id}
+            demoMode={isDemoMode}
+            blocks={current.blocks}
+            leftHeader={leftHeader}
+            leftFooter={leftFooter}
+            activeTab={activeTab}
+            attemptsPanel={attemptsPanel}
+            onComplete={() => markUnitCompleted(current.id)}
+            onSubmitUnit={
+              onSubmitUnit
+                ? async (payload) => {
+                    const res = await onSubmitUnit(current.id, payload);
+                    if (res?.passed) {
+                      setSessionCompletedIds((prev) =>
+                        prev.includes(current.id) ? prev : [...prev, current.id],
+                      );
+                    }
+                    return res;
                   }
-                  return res;
-                }
-              : undefined
-          }
-          onAttemptRecorded={(attempt) => recordAttempt(current.id, attempt)}
-        />
+                : undefined
+            }
+            onAttemptRecorded={(attempt) => recordAttempt(current.id, attempt)}
+          />
+        )}
       </div>
     </div>
   );

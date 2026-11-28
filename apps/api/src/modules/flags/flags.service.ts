@@ -76,8 +76,17 @@ export class FlagsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async getBooleanFlag(key: string, defaultValue: boolean, targetingKey?: string): Promise<boolean> {
-    return this.client.getBooleanValue(key, defaultValue, targetingKey ? { targetingKey } : {});
+  async getBooleanFlag(
+    key: string,
+    defaultValue: boolean,
+    targetingKey?: string,
+    attributes?: Record<string, string | number | boolean>,
+  ): Promise<boolean> {
+    const context = {
+      ...(targetingKey ? { targetingKey } : {}),
+      ...(attributes ?? {}),
+    };
+    return this.client.getBooleanValue(key, defaultValue, context);
   }
 
   async getStringFlag(key: string, defaultValue: string, targetingKey?: string): Promise<string> {

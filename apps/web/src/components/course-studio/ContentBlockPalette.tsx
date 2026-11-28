@@ -2,7 +2,11 @@
 
 import { useEffect } from 'react';
 import { useDraggable } from '@dnd-kit/react';
-import type { LessonBlockType, PaletteBlockCatalogEntry } from '@mentrily/contracts';
+import {
+  isResponseBlockType,
+  type LessonBlockType,
+  type PaletteBlockCatalogEntry,
+} from '@mentrily/contracts';
 import { PlusIcon } from '@phosphor-icons/react/dist/ssr/Plus';
 import { XIcon } from '@phosphor-icons/react/dist/ssr/X';
 import { AppIcon } from '@/components/icons/AppIcon';
@@ -22,9 +26,11 @@ function TileContent({ entry }: { entry: PaletteBlockCatalogEntry }) {
 function DraggablePaletteTile({
   entry,
   onInsertBlock,
+  activeResponseType,
 }: {
   entry: PaletteBlockCatalogEntry;
   onInsertBlock: (type: LessonBlockType) => void;
+  activeResponseType?: LessonBlockType;
 }) {
   const { ref, isDragging } = useDraggable({
     id: `palette:${entry.type}`,
@@ -35,13 +41,15 @@ function DraggablePaletteTile({
   });
 
   const visual = BLOCK_VISUAL[entry.type];
+  const replacesResponse = isResponseBlockType(entry.type) && Boolean(activeResponseType) && activeResponseType !== entry.type;
+  const isActiveResponse = activeResponseType === entry.type;
 
   return (
     <button
       ref={ref}
       type="button"
-      title={`${entry.description}. Drag onto canvas or click to add.`}
-      aria-label={`Add ${entry.label} block`}
+      title={`${entry.description}. ${replacesResponse ? `Replaces the current ${activeResponseType} response.` : 'Drag onto canvas or click to add.'}`}
+      aria-label={isActiveResponse ? `${entry.label} is the current response workspace` : `${replacesResponse ? 'Replace response with' : 'Add'} ${entry.label}`}
       onClick={() => onInsertBlock(entry.type)}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
@@ -55,6 +63,8 @@ function DraggablePaletteTile({
       }`}
     >
       <TileContent entry={entry} />
+      {isActiveResponse && <span className="mt-1 rounded-full bg-white/75 px-2 py-0.5 text-[8px] font-black uppercase">Active</span>}
+      {replacesResponse && <span className="mt-1 text-[8px] font-black uppercase opacity-70">Replace response</span>}
     </button>
   );
 }
@@ -62,11 +72,15 @@ function DraggablePaletteTile({
 function ClickPaletteTile({
   entry,
   onInsertBlock,
+  activeResponseType,
 }: {
   entry: PaletteBlockCatalogEntry;
   onInsertBlock: (type: LessonBlockType) => void;
+  activeResponseType?: LessonBlockType;
 }) {
   const visual = BLOCK_VISUAL[entry.type];
+  const replacesResponse = isResponseBlockType(entry.type) && Boolean(activeResponseType) && activeResponseType !== entry.type;
+  const isActiveResponse = activeResponseType === entry.type;
 
   return (
     <button
@@ -77,6 +91,8 @@ function ClickPaletteTile({
       className={`group flex min-h-24 flex-col items-center justify-center rounded-2xl border border-transparent p-2 text-center text-[11px] font-bold transition duration-150 hover:-translate-y-0.5 hover:border-primary/25 hover:shadow-md ${visual.toneClass}`}
     >
       <TileContent entry={entry} />
+      {isActiveResponse && <span className="mt-1 rounded-full bg-white/75 px-2 py-0.5 text-[8px] font-black uppercase">Active</span>}
+      {replacesResponse && <span className="mt-1 text-[8px] font-black uppercase opacity-70">Replace response</span>}
     </button>
   );
 }
@@ -84,9 +100,11 @@ function ClickPaletteTile({
 function PaletteGroups({
   onInsertBlock,
   draggable,
+  activeResponseType,
 }: {
   onInsertBlock: (type: LessonBlockType) => void;
   draggable: boolean;
+  activeResponseType?: LessonBlockType;
 }) {
   return (
     <div className="space-y-5">
@@ -102,12 +120,14 @@ function PaletteGroups({
                   key={entry.type}
                   entry={entry}
                   onInsertBlock={onInsertBlock}
+                  activeResponseType={activeResponseType}
                 />
               ) : (
                 <ClickPaletteTile
                   key={entry.type}
                   entry={entry}
                   onInsertBlock={onInsertBlock}
+                  activeResponseType={activeResponseType}
                 />
               ),
             )}
@@ -122,12 +142,14 @@ export interface ContentBlockPaletteProps {
   onInsertBlock: (type: LessonBlockType) => void;
   mobileOpen: boolean;
   onMobileOpenChange: (open: boolean) => void;
+  activeResponseType?: LessonBlockType;
 }
 
 export function ContentBlockPalette({
   onInsertBlock,
   mobileOpen,
   onMobileOpenChange,
+  activeResponseType,
 }: ContentBlockPaletteProps) {
   useEffect(() => {
     if (!mobileOpen) return;
@@ -144,13 +166,13 @@ export function ContentBlockPalette({
     <>
       <aside
         aria-label="Add Content"
-        className="hidden h-fit rounded-[1.65rem] border border-border bg-surface p-4 shadow-[0_18px_42px_oklch(0.268_0.055_308_/_0.06)] xl:sticky xl:top-5 xl:block"
+        className="hidden max-h-[calc(100dvh-2.5rem)] overflow-y-auto rounded-[1.65rem] border border-border bg-surface p-4 shadow-[0_18px_42px_oklch(0.268_0.055_308_/_0.06)] xl:sticky xl:top-5 xl:block"
       >
         <h2 className="font-display text-xl font-bold text-foreground">Add Content</h2>
         <p className="mt-1 mb-4 text-xs text-muted-ink">
           Drag a tile onto the canvas or click/press Enter to append.
         </p>
-        <PaletteGroups onInsertBlock={onInsertBlock} draggable />
+        <PaletteGroups onInsertBlock={onInsertBlock} draggable activeResponseType={activeResponseType} />
       </aside>
 
       <div className="fixed right-4 bottom-5 z-30 xl:hidden">
@@ -197,6 +219,7 @@ export function ContentBlockPalette({
             <div className="min-h-0 flex-1 overflow-y-auto pr-1">
               <PaletteGroups
                 draggable={false}
+                activeResponseType={activeResponseType}
                 onInsertBlock={(type) => {
                   onInsertBlock(type);
                   onMobileOpenChange(false);

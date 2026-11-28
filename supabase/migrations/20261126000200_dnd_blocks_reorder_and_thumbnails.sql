@@ -132,7 +132,7 @@ begin
               select jsonb_agg(
                 case
                   when jsonb_typeof(elem) = 'object' and elem->>'type' = 'quiz'
-                    then elem - 'correctIndex' - 'correctChoiceIndex'
+                    then elem - 'correctIndex' - 'correctChoiceIndex' - 'correctIndexes'
                   else elem
                 end
                 order by ord

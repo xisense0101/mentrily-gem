@@ -61,7 +61,11 @@ export default async function WorkspaceBuilderPage({ params }: { params: Promise
         {isLiveWorkspace && (
           <CreatorCourseLibrary workspaceSlug={workspace.slug} courses={courses} loadError={loadError} />
         )}
-        <AiCourseBuilderWorkspace workspaceSlug={workspace.slug} isLiveWorkspace={isLiveWorkspace} />
+        <AiCourseBuilderWorkspace
+          workspaceSlug={workspace.slug}
+          organizationId={workspace.organizationId}
+          isLiveWorkspace={isLiveWorkspace}
+        />
       </div>
     </AppShell>
   );

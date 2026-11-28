@@ -70,12 +70,19 @@ export interface SaveAiBlueprintPayload {
     quizChoices?: string[];
     correctChoiceIndex?: number;
     starterCode?: string;
+    language?: string;
     units: Array<{
       title: string;
       kind: AddCourseUnitInput['kind'];
       objective: string;
       estimatedMinutes: number;
       recommendedRuntime: NonNullable<AddCourseUnitInput['executionProvider']>;
+      lessonHtml?: string;
+      quizQuestion?: string;
+      quizChoices?: string[];
+      correctChoiceIndex?: number;
+      starterCode?: string;
+      language?: string;
     }>;
   }>;
 }

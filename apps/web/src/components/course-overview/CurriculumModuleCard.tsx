@@ -41,6 +41,7 @@ export interface CurriculumModuleCardProps {
   onMoveModule: (fromIndex: number, toIndex: number) => void;
   onMoveUnitWithinModule: (moduleId: string, fromIndex: number, toIndex: number) => void;
   onDeleteUnit: (moduleId: string, unitId: string) => void;
+  onDuplicateUnit: (moduleId: string, unitId: string) => void;
   onAddUnit: (input: {
     moduleId: string;
     title: string;
@@ -62,6 +63,7 @@ export function CurriculumModuleCard({
   onMoveModule,
   onMoveUnitWithinModule,
   onDeleteUnit,
+  onDuplicateUnit,
   onAddUnit,
 }: CurriculumModuleCardProps) {
   const { ref, handleRef, isDragging } = useSortable({
@@ -261,6 +263,7 @@ export function CurriculumModuleCard({
                 onMoveUp={() => onMoveUnitWithinModule(mod.id, unitIndex, unitIndex - 1)}
                 onMoveDown={() => onMoveUnitWithinModule(mod.id, unitIndex, unitIndex + 1)}
                 onDelete={() => onDeleteUnit(mod.id, unit.id)}
+                onDuplicate={() => onDuplicateUnit(mod.id, unit.id)}
               />
             ))}
           </ol>
@@ -290,6 +293,7 @@ export function CurriculumModuleCard({
                   <option value="CYBER_LAB">Cyber Lab (E2B)</option>
                   <option value="AI_LAB">AI GPU Lab (Modal)</option>
                   <option value="NOTEBOOK">Notebook (JupyterLite)</option>
+                  <option value="LIVE_SESSION">Live Session / Webinar</option>
                 </select>
                 <input
                   type="number"

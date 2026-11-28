@@ -74,6 +74,7 @@ export function CurriculumOverviewEditor({
     addUnit,
     moveUnitWithinModule,
     deleteUnit,
+    duplicateUnit,
     saveDistribution,
     publishCourse,
   } = useCurriculumMutations({
@@ -365,6 +366,7 @@ export function CurriculumOverviewEditor({
                             void moveUnitWithinModule(modId, from, to)
                           }
                           onDeleteUnit={(modId, unitId) => void deleteUnit(modId, unitId)}
+                          onDuplicateUnit={(modId, unitId) => void duplicateUnit(modId, unitId)}
                           onAddUnit={addUnit}
                         />
                       ))}
