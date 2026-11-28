@@ -82,12 +82,23 @@ export async function verifyScopedApiKeyCredential(rawKey: string): Promise<Requ
   const keyHash = createHash('sha256').update(trimmed).digest('hex');
   const { data, error } = await admin
     .from('workspace_api_keys')
-    .select('id, organization_id, scopes, created_by')
+    .select('id, organization_id, scopes, created_by, expires_at')
     .eq('key_hash', keyHash)
     .is('revoked_at', null)
     .maybeSingle();
 
   if (error || !data) return null;
+  if (data.expires_at && Date.parse(String(data.expires_at)) <= Date.now()) return null;
+
+  // Usage telemetry is best-effort and never a dependency of authentication.
+  try {
+    const usageUpdate = admin.from('workspace_api_keys').update?.({ last_used_at: new Date().toISOString() });
+    if (usageUpdate) {
+      void usageUpdate.eq('id', data.id).is('revoked_at', null);
+    }
+  } catch {
+    // Older Supabase test doubles / read-only adapters may not expose update().
+  }
 
   const scopes = Array.isArray(data.scopes) ? (data.scopes as string[]) : [];
   const workspaceRole = scopes.some((scope) => scope === 'admin' || scope === '*')

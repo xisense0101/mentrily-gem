@@ -39,6 +39,8 @@ export interface StoredApiKeyRecord {
   keyHashSha256: string;
   scopes: CreateApiKeyInput['scopes'];
   createdAt: string;
+  expiresAt: string;
+  lastUsedAt?: string;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,6 +93,7 @@ export class EcosystemService {
     const keyPrefix = `mnt_live_${prefixHex}`;
     const plaintextKey = `${keyPrefix}_${secretHex}`;
     const keyHashSha256 = createHash('sha256').update(plaintextKey).digest('hex');
+    const expiresAt = new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString();
 
     const record: StoredApiKeyRecord = {
       id: randomUUID(),
@@ -100,6 +103,7 @@ export class EcosystemService {
       keyHashSha256,
       scopes: input.scopes,
       createdAt: new Date().toISOString(),
+      expiresAt,
     };
     this.apiKeys.unshift(record);
 
@@ -112,6 +116,8 @@ export class EcosystemService {
         keyPrefix: record.keyPrefix,
         scopes: record.scopes,
         createdAt: record.createdAt,
+        expiresAt: record.expiresAt,
+        ...(record.lastUsedAt ? { lastUsedAt: record.lastUsedAt } : {}),
       },
       plaintextKey,
       persistenceMode: supabase ? ('supabase_ready' as const) : ('memory_preview' as const),
@@ -132,6 +138,7 @@ export class EcosystemService {
       key_hash: record.keyHashSha256,
       scopes: record.scopes,
       created_by: actorUserId,
+      expires_at: record.expiresAt,
     });
     if (error) {
       console.warn('[ecosystem] workspace_api_keys insert skipped:', error.message);
@@ -154,7 +161,7 @@ export class EcosystemService {
     }
     const { data, error } = await supabase
       .from('workspace_api_keys')
-      .select('id, organization_id, name, key_prefix, scopes, created_at')
+      .select('id, organization_id, name, key_prefix, scopes, created_at, expires_at, last_used_at')
       .eq('organization_id', organizationId)
       .is('revoked_at', null)
       .order('created_at', { ascending: false })
@@ -169,6 +176,8 @@ export class EcosystemService {
       keyPrefix: String(row.key_prefix),
       scopes: Array.isArray(row.scopes) ? (row.scopes as CreateApiKeyInput['scopes']) : [],
       createdAt: String(row.created_at),
+      expiresAt: row.expires_at ? String(row.expires_at) : new Date(8640000000000000).toISOString(),
+      ...(row.last_used_at ? { lastUsedAt: String(row.last_used_at) } : {}),
     }));
     const seen = new Set(dbKeys.map((k) => k.id));
     return [...dbKeys, ...memoryKeys.filter((k) => !seen.has(k.id))];
@@ -200,6 +209,7 @@ export class EcosystemService {
     const candidateHash = createHash('sha256').update(rawCandidate.trim()).digest('hex');
     const candidateBuf = Buffer.from(candidateHash, 'utf8');
     for (const entry of this.apiKeys) {
+      if (Date.parse(entry.expiresAt) <= Date.now()) continue;
       const targetBuf = Buffer.from(entry.keyHashSha256, 'utf8');
       if (candidateBuf.length === targetBuf.length && timingSafeEqual(candidateBuf, targetBuf)) {
         return {
@@ -221,17 +231,50 @@ export class EcosystemService {
     const candidateHash = createHash('sha256').update(rawCandidate.trim()).digest('hex');
     const { data } = await supabase
       .from('workspace_api_keys')
-      .select('organization_id, scopes, key_prefix')
+      .select('organization_id, scopes, key_prefix, expires_at')
       .eq('key_hash', candidateHash)
       .is('revoked_at', null)
       .maybeSingle();
     if (!data) return { valid: false };
+    if (data.expires_at && Date.parse(String(data.expires_at)) <= Date.now()) return { valid: false };
+    void supabase
+      .from('workspace_api_keys')
+      .update({ last_used_at: new Date().toISOString() })
+      .eq('key_hash', candidateHash)
+      .is('revoked_at', null);
     return {
       valid: true,
       organizationId: String(data.organization_id),
       scopes: Array.isArray(data.scopes) ? data.scopes : [],
       keyPrefix: String(data.key_prefix),
     };
+  }
+
+  async rotateApiKey(organizationId: string, keyId: string, actorUserId?: string, expiresInDays = 90) {
+    const current = this.apiKeys.find((key) => key.id === keyId && key.organizationId === organizationId);
+    let name = current?.name;
+    let scopes = current?.scopes;
+    const supabase = getSupabaseAdminClient();
+    if ((!name || !scopes) && supabase && UUID_PATTERN.test(organizationId) && UUID_PATTERN.test(keyId)) {
+      const { data } = await supabase
+        .from('workspace_api_keys')
+        .select('name, scopes')
+        .eq('id', keyId)
+        .eq('organization_id', organizationId)
+        .is('revoked_at', null)
+        .maybeSingle();
+      if (data) {
+        name = String(data.name);
+        scopes = Array.isArray(data.scopes) ? (data.scopes as CreateApiKeyInput['scopes']) : undefined;
+      }
+    }
+    if (!name || !scopes) return { rotated: false as const };
+    const revoked = await this.revokeApiKey(organizationId, keyId);
+    if (!revoked.revoked) return { rotated: false as const };
+    const created = this.createScopedApiKey({ organizationId, name, scopes, expiresInDays });
+    const persisted = await this.persistApiKeyRecord(created._record, actorUserId);
+    const { _record: _discarded, ...safeCreated } = created;
+    return { rotated: true as const, ...safeCreated, persistenceMode: persisted ? ('supabase_persisted' as const) : created.persistenceMode };
   }
 
   listPlugins(organizationId?: string) {
@@ -382,6 +425,23 @@ export class EcosystemController {
       await verifyWorkspaceAccess(req.principal, parsed.organizationId, MANAGER_WORKSPACE_ROLES, 'courses:write');
     }
     return this.service.revokeApiKey(parsed.organizationId, keyId);
+  }
+
+  @Post('api-keys/:keyId/rotate')
+  @ApiOperation({ summary: 'Atomically revoke a scoped API key and mint a replacement secret' })
+  async rotateKey(
+    @Param('keyId') keyId: string,
+    @Body() body: unknown,
+    @Req() req?: { principal?: RequestPrincipal },
+  ) {
+    const parsed = parseWithBadRequest(
+      z.object({ organizationId: z.string().uuid(), expiresInDays: z.number().int().min(1).max(3650).default(90) }),
+      body,
+    );
+    if (req !== undefined) {
+      await verifyWorkspaceAccess(req.principal, parsed.organizationId, MANAGER_WORKSPACE_ROLES, 'courses:write');
+    }
+    return this.service.rotateApiKey(parsed.organizationId, keyId, req?.principal?.sub, parsed.expiresInDays);
   }
 
   @Post('api-keys/verify')

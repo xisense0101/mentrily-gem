@@ -49,7 +49,7 @@
 - Cloudflare Worker: implemented PostHog event/replay proxying, sensitive query stripping, cookie/auth header removal, tenant-host KV lookup, and origin forwarding. Unit tests: 4 passing. Deployment still requires production KV binding, `APP_ORIGIN`, and encrypted `EDGE_PROXY_SECRET`/other secrets.
 - PostHog: browser proxy initialization and URL/token redaction were already present. Added stable Supabase-user identification, reset on sign-out, organization grouping, and `workspace_switched` capture. The project token remains environment-only.
 - API: Nest API tests pass (11 files / 51 tests), including commerce, proctoring, AI hiring, integrations, and MCP.
-- MCP: Streamable HTTP `POST /mcp`, RFC 9728 metadata, scoped API-key/JWT/internal-secret authentication, and production-by-default auth are implemented. Production still needs a real OAuth/API-key issuance and rotation flow plus deployment smoke tests.
+- MCP: Streamable HTTP `POST /mcp`, RFC 9728 metadata, scoped API-key/JWT/internal-secret authentication, and production-by-default auth are implemented. The ecosystem API now supports manager-gated key minting, metadata listing, revocation, bounded 1–3650 day lifetimes, expiry enforcement, best-effort last-used telemetry, and one-time-secret rotation.
 - AI interviewer: launch, persisted turns, browser speech/text fallback, interviewer follow-ups, rubric evaluation, LiveKit handoff, and Kombo scorecard write-back are implemented. Remaining production work is a real LiveKit Agents worker/provider, server-side STT/TTS fallback, consent/retention controls, and two-browser audio/video E2E.
 - Added active-session cancellation end-to-end; cancelled sessions are persisted, shown in history, and reject further candidate turns.
 - Shell UI: rebuilt the workspace switcher with search, role metadata, active-state confirmation, seat capacity meter, initials, and manage-spaces action; navigation remains keyboard/mobile accessible.
@@ -65,6 +65,14 @@ These are integration/deployment gates rather than missing UI shells:
 5. Complete provider-level contract tests for external connectors using sandbox credentials and webhook replay fixtures.
 6. Establish visual-regression baselines for learner, author, exam, hiring, webinar, admin, and mobile breakpoints.
 7. Add deployment smoke gates for Cloudflare edge routing, custom domains, Supabase RLS, Sentry, Datadog, and PostHog event schemas.
+
+### 2026-11-28 MCP credential lifecycle slice
+
+- Added `expires_at` and `last_used_at` to `workspace_api_keys`, with an expiry index and Supabase migration `20261128000200_api_key_lifecycle.sql` applied to the connected project.
+- API-key authentication rejects revoked or expired credentials before issuing a principal; usage timestamps are recorded best-effort so a telemetry adapter cannot break authentication.
+- Added `POST /v1/ecosystem/api-keys/:keyId/rotate`; rotation revokes the old credential, preserves its name/scopes, and returns a replacement plaintext secret exactly once.
+- Admin Ecosystem Console now lets workspace managers choose a lifetime and rotate keys, showing expiry/last-use metadata without rendering stored hashes or full secrets.
+- Regression coverage includes fresh-secret rotation and expired in-memory credential rejection; focused API suite is green.
 
 ## Recommended implementation order
 

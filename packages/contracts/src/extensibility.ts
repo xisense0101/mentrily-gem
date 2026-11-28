@@ -90,6 +90,8 @@ export const CreateApiKeySchema = z.object({
     .array(z.enum(['courses:read', 'courses:write', 'labs:execute', 'proctoring:write', 'analytics:read']))
     .min(1)
     .max(5),
+  /** Lifetime in days. Short-lived credentials are safer for integrations and demos. */
+  expiresInDays: z.number().int().min(1).max(3650).default(90),
 });
 export type CreateApiKeyInput = z.infer<typeof CreateApiKeySchema>;
 

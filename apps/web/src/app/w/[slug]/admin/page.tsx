@@ -127,6 +127,8 @@ export default async function WorkspaceAdminPage({ params }: { params: Promise<{
             keyPrefix: String(row.key_prefix),
             scopes: Array.isArray(row.scopes) ? (row.scopes as string[]) : [],
             createdAt: String(row.created_at),
+            expiresAt: row.expires_at ? String(row.expires_at) : new Date(8640000000000000).toISOString(),
+            ...(row.last_used_at ? { lastUsedAt: String(row.last_used_at) } : {}),
           };
         });
       }

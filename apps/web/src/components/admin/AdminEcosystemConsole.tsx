@@ -127,6 +127,8 @@ export interface IssuedApiKeySummary {
   keyPrefix: string;
   scopes: string[];
   createdAt: string;
+  expiresAt: string;
+  lastUsedAt?: string;
 }
 
 export interface RegisteredPluginSummary {
@@ -229,6 +231,7 @@ export function AdminEcosystemConsole({
   const [plugins, setPlugins] = useState<RegisteredPluginSummary[]>(initialPlugins);
 
   const [keyName, setKeyName] = useState('Zapier Course Sync');
+  const [keyExpiryDays, setKeyExpiryDays] = useState('90');
   const [selectedScopes, setSelectedScopes] = useState<string[]>([
     'courses:read',
     'labs:execute',
@@ -564,6 +567,7 @@ export function AdminEcosystemConsole({
           organizationId: activeOrgId,
           name: keyName,
           scopes: selectedScopes,
+          expiresInDays: Number(keyExpiryDays),
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -573,6 +577,23 @@ export function AdminEcosystemConsole({
       toast.success(`Issued ${json.key.keyPrefix}_... (${json.persistenceMode})`);
     } catch {
       toast.error('Start apps/api on :4000 to issue scoped mnt_live_* API keys.');
+    }
+  };
+
+  const rotateKey = async (key: IssuedApiKeySummary) => {
+    try {
+      const res = await authorizedApiFetch(`/v1/ecosystem/api-keys/${key.id}/rotate`, {
+        method: 'POST',
+        body: JSON.stringify({ organizationId: activeOrgId, expiresInDays: Number(keyExpiryDays) || 90 }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { rotated: boolean; key?: IssuedApiKeySummary; plaintextKey?: string };
+      if (!json.rotated || !json.key || !json.plaintextKey) throw new Error('Rotation was rejected');
+      setIssuedKeys((prev) => [json.key!, ...prev.filter((item) => item.id !== key.id)]);
+      setLatestPlaintextKey(json.plaintextKey);
+      toast.success(`Rotated ${key.name}. Copy the replacement secret now.`);
+    } catch {
+      toast.error('Could not rotate API key.');
     }
   };
 
@@ -987,6 +1008,19 @@ export function AdminEcosystemConsole({
               onChange={(e) => setKeyName(e.target.value)}
               className="rounded-xl border border-border bg-background px-3 py-2 text-xs"
             />
+            <label className="inline-flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 text-xs text-muted-ink">
+              Expires in
+              <input
+                aria-label="API key expiry in days"
+                type="number"
+                min={1}
+                max={3650}
+                value={keyExpiryDays}
+                onChange={(e) => setKeyExpiryDays(e.target.value)}
+                className="w-14 bg-transparent text-center font-semibold text-foreground outline-none"
+              />
+              days
+            </label>
             <button
               type="button"
               disabled={selectedScopes.length === 0 || !keyName.trim()}
@@ -1044,9 +1078,21 @@ export function AdminEcosystemConsole({
                       </span>
                     ))}
                   </div>
+                  <div className="mt-1 text-[10px] text-muted-ink">
+                    Expires {new Date(k.expiresAt).toLocaleDateString()} · {k.lastUsedAt ? `used ${new Date(k.lastUsedAt).toLocaleDateString()}` : 'not used yet'}
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="rounded-full bg-accent-sage px-2.5 py-0.5 text-[10px] font-bold">{k.scopes.length} scopes</span>
+                  <button
+                    type="button"
+                    aria-label={`Rotate ${k.name}`}
+                    onClick={() => rotateKey(k)}
+                    className="grid size-7 place-items-center rounded-lg text-primary hover:bg-accent-lavender/60"
+                    title="Rotate secret"
+                  >
+                    <ArrowClockwiseIcon weight="bold" className="size-4" />
+                  </button>
                   <button
                     type="button"
                     aria-label={`Revoke ${k.name}`}

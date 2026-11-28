@@ -72,6 +72,37 @@ describe('EcosystemController & EcosystemService (Workstream D)', () => {
     expect(await service.revokeApiKey(ORG_A, KEY_ID)).toEqual({ revoked: true });
   });
 
+  it('rotates a key with a fresh one-time secret and rejects expired in-memory credentials', async () => {
+    const service = new EcosystemService();
+    const original = service.createScopedApiKey({
+      organizationId: ORG_A,
+      name: 'Short-lived integration',
+      scopes: ['courses:read'],
+      expiresInDays: 1,
+    });
+    expect(original.key.expiresAt).toBeTruthy();
+    expect(await service.verifyScopedApiKeyWithDb(original.plaintextKey)).toMatchObject({ valid: true });
+
+    const rotated = await service.rotateApiKey(ORG_A, original.key.id, undefined, 30);
+    expect(rotated.rotated).toBe(true);
+    if (!rotated.rotated) return;
+    expect(rotated.plaintextKey).not.toBe(original.plaintextKey);
+    expect(await service.verifyScopedApiKeyWithDb(original.plaintextKey)).toEqual({ valid: false });
+    expect(await service.verifyScopedApiKeyWithDb(rotated.plaintextKey)).toMatchObject({ valid: true });
+
+    const expired = service.createScopedApiKey({
+      organizationId: ORG_A,
+      name: 'Expired integration',
+      scopes: ['courses:read'],
+      expiresInDays: 1,
+    });
+    const expiredRecord = (service as unknown as { apiKeys: Array<{ id: string; expiresAt: string }> }).apiKeys.find(
+      (entry) => entry.id === expired.key.id,
+    );
+    if (expiredRecord) expiredRecord.expiresAt = new Date(Date.now() - 1_000).toISOString();
+    expect(await service.verifyScopedApiKeyWithDb(expired.plaintextKey)).toEqual({ valid: false });
+  });
+
   it('isolates installed and uninstalled plugins per organizationId', async () => {
     const controller = new EcosystemController(new EcosystemService());
     const adminA = { sub: 'u-a', role: 'authenticated', orgId: ORG_A, workspaceRole: 'admin' };
