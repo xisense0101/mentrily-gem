@@ -19,3 +19,17 @@ pnpm build
 pnpm typecheck
 pnpm test
 ```
+
+## Local setup
+
+1. Copy `.env.example` to `.env` and fill the Supabase, API, PostHog, LiveKit, Groq, and optional provider credentials. Never commit `.env` or service credentials.
+2. Install dependencies with `pnpm install`.
+3. Apply the Supabase migration history with:
+
+```bash
+supabase db push --db-url "$DATABASE_URL"
+```
+
+4. Start the web workspace with `pnpm --filter @mentrily/web dev` (port `3000`). Start the API and edge worker using their package scripts when those services are needed.
+
+The current private source repository is [github.com/xisense0101/mentrily-gem](https://github.com/xisense0101/mentrily-gem). The active implementation branch is `feat/interactive-dnd-course-builder`.
